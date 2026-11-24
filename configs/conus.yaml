@@ -1,0 +1,6 @@
+# The same forecasts over the contiguous United States, scored against PARDIG and MRMS radar.
+#   python scripts/evaluate.py --config configs/conus.yaml
+extends: france.yaml
+region: conus
+references: [pardig, mrms]
+output_dir: outputs/conus

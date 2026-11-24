@@ -1,0 +1,7 @@
+# Two days and two lead times, to check that everything runs before a long evaluation.
+extends: france.yaml
+period: {start: "2025-10-01", end: "2025-10-02"}
+lead_times_hours: {first: 24, last: 48, step: 24}
+forecasts: [aifs_single, gfs]
+references: [pardig]
+output_dir: outputs/smoke

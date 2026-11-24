@@ -1,0 +1,44 @@
+[project]
+name = "precipitation-benchmark"
+version = "0.1.0"
+description = "Evaluate precipitation forecasts against PARDIG, radar and rain gauges"
+requires-python = ">=3.12"
+dependencies = [
+    "numpy",
+    "pandas",
+    "xarray",
+    "zarr",
+    "dask",
+    "scipy",
+    "pyyaml",
+    "requests",
+    "matplotlib",
+    "dynamical-catalog",
+    "icechunk",
+    "obstore",
+    "h5py",
+    "pyproj",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/precipitation_benchmark"]
+
+[dependency-groups]
+dev = ["jupyterlab", "pytest", "ruff"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+
+[tool.ruff]
+line-length = 119
+
+[tool.ruff.lint]
+select = ["C", "E", "F", "I", "W", "UP"]
+
+[tool.ruff.lint.isort]
+lines-after-imports = 2

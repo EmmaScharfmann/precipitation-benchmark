@@ -1,0 +1,70 @@
+# Forecasts and references the benchmark can read.
+#
+# Forecast `kind` says how precipitation is stored (see processing/accumulation.py): `rate` is the average rate since
+# the previous step in kg m-2 s-1 (mm/s); `depth_mm` the depth over each step. `regrid: true` averages a finer grid
+# onto the evaluation grid; otherwise the source must already be on it (0.25° for every global model below).
+forecasts:
+  aifs_single:
+    catalog: ecmwf-aifs-single-forecast  # 2024-04 onwards, 6-hour steps
+    variable: precipitation_surface
+    kind: rate
+  aifs_ens:
+    catalog: ecmwf-aifs-ens-forecast  # 2025-07 onwards, 51 members, 6-hour steps
+    variable: precipitation_surface
+    kind: rate
+    member_dim: ensemble_member
+  ifs_ens:
+    catalog: ecmwf-ifs-ens-forecast-15-day-0-25-degree  # 3-hour then 6-hour steps
+    variable: precipitation_surface
+    kind: rate
+    member_dim: ensemble_member
+    valid_from: "2024-11-13"  # precipitation is missing before
+  gfs:
+    catalog: noaa-gfs-forecast  # 2021-05 onwards, 1-hour then 3-hour steps
+    variable: precipitation_surface
+    kind: rate
+  gefs:
+    catalog: noaa-gefs-forecast-35-day  # 31 members, 3-hour then 6-hour steps, 00 UTC only
+    variable: precipitation_surface
+    kind: rate
+    member_dim: ensemble_member
+  weathernext2:
+    catalog: google-weathernext2-forecast-operational-virtual  # 2025-01 onwards, 64 members
+    variable: total_precipitation_surface
+    kind: depth_mm
+    member_dim: ensemble_member
+  weathernext2_historical:
+    catalog: google-weathernext2-forecast-historical-virtual  # 2022 to 2024
+    variable: total_precipitation_surface
+    kind: depth_mm
+    member_dim: ensemble_member
+  weathernext3_mean:
+    catalog: google-weathernext3-forecast-15-day-0-1-degree-virtual  # 2026 onwards, hourly, 0.1°
+    variable: precipitation_surface
+    kind: rate
+    select: {statistic: mean}  # members are not published, only the mean and quantiles
+    regrid: true
+
+references:
+  pardig:
+    type: pardig
+    url: gs://pardig_1/NRT/zarr/2016_to_2025/predictions.zarr  # 2016 to 2025; set the live store for later dates
+    variable: precipitation
+    samples_per_hour: 4
+    to_mm_per_hour: 1000.0  # rates in m/h
+  mrms:
+    type: catalog
+    catalog: noaa-mrms-conus-analysis-hourly  # United States, 2014-11 onwards
+    variable: precipitation_pass_2_surface  # radar adjusted with about 60% of gauges
+    to_mm_per_hour: 3600.0
+  imerg:
+    type: catalog
+    catalog: nasa-imerg-analysis-late  # global satellite estimate, half-hourly
+    variable: precipitation_surface
+    samples_per_hour: 2
+    to_mm_per_hour: 3600.0
+  meteo_france_gauges:
+    type: meteo_france_gauges  # about 1,600 hourly gauges, mainland France
+    min_fraction: 0.9
+  euradclim:
+    type: euradclim  # gauge-adjusted European radar, 2013 to 2023; needs KNMI_API_KEY

@@ -1,0 +1,23 @@
+# Precipitation forecasts over France, scored against PARDIG and Météo-France rain gauges.
+#   python scripts/evaluate.py --config configs/france.yaml
+sources: configs/sources.yaml
+regions:
+  france: {south: 41.5, north: 51.5, west: -5.5, east: 10.0}
+  conus: {south: 25.0, north: 49.5, west: -125.0, east: -67.0}
+region: france
+grid_degrees: 0.25
+period:
+  start: "2025-07-02"  # first day with AIFS ENS
+  end: "2025-12-31"  # last day of the public PARDIG archive
+  init_hours: [0]
+  every_days: 1
+lead_times_hours: {first: 6, last: 240, step: 6}
+accumulation_hours: 6  # 'native' scores each model on its own steps
+forecasts: [aifs_single, aifs_ens, ifs_ens, gfs, gefs, weathernext2]
+references: [pardig, meteo_france_gauges]
+members: 10  # first members of each ensemble; 'all' keeps every member
+common_cases: true  # score every forecast on the same initialisations
+thresholds_mm: [0.1, 1, 5, 10]
+fss_sizes_cells: [1, 3, 5, 9, 17]
+cache_dir: data
+output_dir: outputs/france

@@ -1,0 +1,81 @@
+"""The whole benchmark on synthetic forecasts and a synthetic reference."""
+
+import numpy as np
+import pandas as pd
+import xarray as xr
+
+from precipitation_benchmark.data import forecasts
+from precipitation_benchmark.evaluation import benchmark
+
+
+def fake_forecast(members):
+    inits = pd.date_range("2025-10-01", periods=3, freq="D")
+    leads = np.arange(0, 49, 6).astype("timedelta64[h]").astype("timedelta64[ns]")
+    latitude, longitude = np.arange(51.0, 43.75, -0.25), np.arange(-1.0, 6.25, 0.25)
+    rng = np.random.default_rng(0)
+    shape = (len(inits), len(leads), members, len(latitude), len(longitude))
+    rate = rng.gamma(0.5, 1, shape) / 3600 * (rng.random(shape) > 0.5)
+    rate[:, 0] = np.nan
+    return xr.Dataset(
+        {"precipitation_surface": (("init_time", "lead_time", "ensemble_member", "latitude", "longitude"), rate)},
+        coords={
+            "init_time": inits,
+            "lead_time": leads,
+            "ensemble_member": np.arange(members),
+            "latitude": latitude,
+            "longitude": longitude,
+        },
+    )
+
+
+def test_benchmark_scores_every_forecast_and_lead_time(tmp_path, monkeypatch):
+    datasets = {"fake-ens": fake_forecast(4), "fake-single": fake_forecast(1).isel(ensemble_member=0)}
+    monkeypatch.setattr(forecasts, "open_catalog_dataset", lambda name: datasets[name])
+
+    def fake_reference(name, reference, hours, box, latitudes, longitudes, cache):
+        rng = np.random.default_rng(1)
+        values = rng.gamma(0.5, 1, (len(hours), len(latitudes), len(longitudes))) * (
+            rng.random((len(hours), 1, 1)) > 0.3
+        )
+        return xr.DataArray(
+            values,
+            dims=("time", "latitude", "longitude"),
+            coords={"time": hours, "latitude": latitudes, "longitude": longitudes},
+        )
+
+    monkeypatch.setattr(benchmark, "load_reference", fake_reference)
+    settings = {
+        "regions": {"box": {"south": 45.0, "north": 50.0, "west": 0.0, "east": 5.0}},
+        "region": "box",
+        "grid_degrees": 0.25,
+        "period": {"start": "2025-10-01", "end": "2025-10-03"},
+        "lead_times_hours": {"first": 12, "last": 48, "step": 12},
+        "accumulation_hours": 12,
+        "forecasts": ["ensemble", "single"],
+        "references": ["reference"],
+        "members": "all",
+        "fss_sizes_cells": [1, 3],
+        "cache_dir": str(tmp_path / "cache"),
+        "output_dir": str(tmp_path / "out"),
+    }
+    sources = {
+        "forecasts": {
+            "ensemble": {
+                "catalog": "fake-ens",
+                "variable": "precipitation_surface",
+                "kind": "rate",
+                "member_dim": "ensemble_member",
+            },
+            "single": {"catalog": "fake-single", "variable": "precipitation_surface", "kind": "rate"},
+        },
+        "references": {"reference": {"type": "pardig"}},
+    }
+    table = benchmark.run(settings, sources)
+    crps = table[table.score == "ensemble_crps_mm"]
+    assert set(crps.forecast) == {"ensemble", "single"}
+    assert sorted(crps.lead_time_hours.unique()) == [12, 24, 36, 48]
+    assert (tmp_path / "out" / "scores.csv").exists()
+    cached = sorted((tmp_path / "cache" / "forecasts" / "ensemble" / "12h").glob("*.nc"))
+    assert len(cached) == 3
+    again = benchmark.run(settings, sources)  # read back from the cache
+    assert np.allclose(again.value.astype(float).fillna(-1), table.value.astype(float).fillna(-1))
