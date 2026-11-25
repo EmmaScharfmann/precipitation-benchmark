@@ -118,8 +118,16 @@ def load_forecasts(name, source, init_times, lead_times, box, target_lat, target
         frames.append(xr.open_dataarray(path).load().expand_dims(init_time=[init_time]))
     if not frames:
         raise ValueError(f"{name}: no forecast found for the requested initialisations")
+    # Window lengths depend on the lead time only. Initialisations can hold different lead times (a forecast cut
+    # short, a step missing), so they are gathered per lead time rather than concatenated with the fields.
+    windows = {}
+    for frame in frames:
+        for lead, hours in zip(frame.lead_time.values, frame.window_hours.values):
+            windows.setdefault(lead, hours)
+    frames = [frame.drop_vars("window_hours") for frame in frames]
     stacked = xr.concat(frames, dim="init_time", join="outer")
-    return stacked.reindex(init_time=pd.DatetimeIndex(init_times), lead_time=lead_times)
+    stacked = stacked.reindex(init_time=pd.DatetimeIndex(init_times), lead_time=lead_times)
+    return stacked.assign_coords(window_hours=("lead_time", [float(windows.get(lead, np.nan)) for lead in lead_times]))
 
 
 def step_start(available, depths):

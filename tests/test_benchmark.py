@@ -79,3 +79,33 @@ def test_benchmark_scores_every_forecast_and_lead_time(tmp_path, monkeypatch):
     assert len(cached) == 3
     again = benchmark.run(settings, sources)  # read back from the cache
     assert np.allclose(again.value.astype(float).fillna(-1), table.value.astype(float).fillna(-1))
+
+
+def test_initialisations_with_different_lead_times_share_one_window_per_lead(tmp_path, monkeypatch):
+    dataset = fake_forecast(2)
+    dataset["precipitation_surface"][1, 5:] = np.nan  # second forecast cut short after 24 h
+    short = dataset.isel(init_time=[1], lead_time=slice(0, 5))
+    full = dataset.isel(init_time=[0, 2])
+    monkeypatch.setattr(
+        forecasts,
+        "open_catalog_dataset",
+        lambda name: xr.concat([full, short], "init_time", join="outer").sortby("init_time"),
+    )
+    source = {"catalog": "fake", "variable": "precipitation_surface", "kind": "rate", "member_dim": "ensemble_member"}
+    leads = benchmark.lead_times(12, 48, 12)
+    box = {"south": 45.0, "north": 50.0, "west": 0.0, "east": 5.0}
+    latitudes, longitudes = benchmark.target_grid(box, 0.25)
+    field = forecasts.load_forecasts(
+        "fake",
+        source,
+        pd.date_range("2025-10-01", periods=3, freq="D"),
+        leads,
+        box,
+        latitudes,
+        longitudes,
+        12,
+        tmp_path,
+    )
+    assert field.window_hours.dims == ("lead_time",) and field.window_hours.values.tolist() == [12, 12, 12, 12]
+    assert np.isnan(field.sel(init_time="2025-10-02", lead_time=leads[-1])).all()
+    assert np.isfinite(field.sel(init_time="2025-10-01")).all()
