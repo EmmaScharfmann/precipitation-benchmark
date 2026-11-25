@@ -360,7 +360,8 @@ class Aggregator:
 def load_euradclim(times, lat, lon, cache, min_coverage=0.9):
     """(time, lat, lon) EURADCLIM 1-h depth on the rainfall grid; NaN where unobserved."""
     times = pd.DatetimeIndex(times)
-    out = Path(cache) / "euradclim" / f"grid_{times.min():%Y%m%d%H}_{times.max():%Y%m%d%H}_{len(times)}.npy"
+    grid = f"{lat[0]:g}_{lat[-1]:g}_{lon[0]:g}_{lon[-1]:g}_{len(lat)}x{len(lon)}"
+    out = Path(cache) / "euradclim" / f"grid_{grid}_{times.min():%Y%m%d%H}_{times.max():%Y%m%d%H}_{len(times)}.npy"
     if out.exists():
         return np.load(out)
     result = np.full((len(times), len(lat), len(lon)), np.nan, dtype="float32")

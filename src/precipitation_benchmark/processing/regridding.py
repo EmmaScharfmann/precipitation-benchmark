@@ -22,6 +22,19 @@ def target_grid(box, resolution):
     return centres(box["south"], box["north"]), centres(box["west"], box["east"])
 
 
+def grid_name(latitudes, longitudes):
+    """Short name of a regular grid from its extent and spacing, for cache folders: `41.5N-51.5N_5.5W-10E_0.25`."""
+
+    def degrees(value, positive, negative):
+        return f"{abs(value):g}{positive if value >= 0 else negative}"
+
+    step = float(np.round(np.diff(latitudes).mean(), 6))
+    return (
+        f"{degrees(latitudes[0], 'N', 'S')}-{degrees(latitudes[-1], 'N', 'S')}_"
+        f"{degrees(longitudes[0], 'E', 'W')}-{degrees(longitudes[-1], 'E', 'W')}_{step:g}"
+    )
+
+
 def cell_edges(centres):
     """Edges of cells around regularly spaced, ascending centres."""
     step = np.diff(centres).mean()

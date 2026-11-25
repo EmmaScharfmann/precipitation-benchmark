@@ -75,7 +75,7 @@ def test_benchmark_scores_every_forecast_and_lead_time(tmp_path, monkeypatch):
     assert set(crps.forecast) == {"ensemble", "single"}
     assert sorted(crps.lead_time_hours.unique()) == [12, 24, 36, 48]
     assert (tmp_path / "out" / "scores.csv").exists()
-    cached = sorted((tmp_path / "cache" / "forecasts" / "ensemble" / "12h").glob("*.nc"))
+    cached = sorted((tmp_path / "cache" / "forecasts").glob("*/ensemble/12h_allmembers/*.nc"))
     assert len(cached) == 3
     again = benchmark.run(settings, sources)  # read back from the cache
     assert np.allclose(again.value.astype(float).fillna(-1), table.value.astype(float).fillna(-1))
@@ -109,3 +109,21 @@ def test_initialisations_with_different_lead_times_share_one_window_per_lead(tmp
     assert field.window_hours.dims == ("lead_time",) and field.window_hours.values.tolist() == [12, 12, 12, 12]
     assert np.isnan(field.sel(init_time="2025-10-02", lead_time=leads[-1])).all()
     assert np.isfinite(field.sel(init_time="2025-10-01")).all()
+
+
+def test_cache_folders_differ_by_region_and_members(tmp_path, monkeypatch):
+    monkeypatch.setattr(forecasts, "open_catalog_dataset", lambda name: fake_forecast(4))
+    source = {"catalog": "fake", "variable": "precipitation_surface", "kind": "rate", "member_dim": "ensemble_member"}
+    leads = benchmark.lead_times(12, 24, 12)
+    inits = pd.date_range("2025-10-01", periods=1)
+    for box, members in [
+        ({"south": 45.0, "north": 50.0, "west": 0.0, "east": 5.0}, 2),
+        ({"south": 46.0, "north": 48.0, "west": 1.0, "east": 3.0}, 2),
+        ({"south": 45.0, "north": 50.0, "west": 0.0, "east": 5.0}, None),
+    ]:
+        latitudes, longitudes = benchmark.target_grid(box, 0.25)
+        field = forecasts.load_forecasts(
+            "fake", source, inits, leads, box, latitudes, longitudes, 12, tmp_path, members
+        )
+        assert field.sizes["latitude"] == len(latitudes) and field.sizes["member"] == (members or 4)
+    assert len(list((tmp_path / "forecasts").glob("*/fake/*/*.nc"))) == 3

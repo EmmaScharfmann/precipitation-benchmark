@@ -12,7 +12,7 @@ import pandas as pd
 import xarray as xr
 
 from precipitation_benchmark.processing.accumulation import accumulate, step_depths
-from precipitation_benchmark.processing.regridding import regrid, select_box
+from precipitation_benchmark.processing.regridding import grid_name, regrid, select_box
 
 
 logger = logging.getLogger(__name__)
@@ -87,7 +87,11 @@ def load_forecasts(name, source, init_times, lead_times, box, target_lat, target
         `xr.DataArray` of shape `(init_time, lead_time, member, latitude, longitude)`, in mm per window. Missing
         initialisations are filled with NaN, so every source has the same initialisations.
     """
-    folder = Path(cache) / "forecasts" / name / f"{hours or 'native'}h"
+    # The folder names everything the cached files depend on, so regions, windows and member counts never mix.
+    window = f"{hours}h" if hours else "native"
+    folder = (
+        Path(cache) / "forecasts" / grid_name(target_lat, target_lon) / name / f"{window}_{members or 'all'}members"
+    )
     folder.mkdir(parents=True, exist_ok=True)
     first_start = lead_times.min() - np.timedelta64(hours or 0, "h")
     dataset = None

@@ -12,7 +12,7 @@ import pandas as pd
 import xarray as xr
 
 from precipitation_benchmark.data.forecasts import open_catalog_dataset, portable
-from precipitation_benchmark.processing.regridding import regrid, select_box
+from precipitation_benchmark.processing.regridding import grid_name, regrid, select_box
 
 
 logger = logging.getLogger(__name__)
@@ -116,7 +116,7 @@ def load_reference(name, reference, hours, box, target_lat, target_lon, cache):
         `xr.DataArray` of shape `(time, latitude, longitude)`: hourly depths in mm, NaN where unavailable.
     """
     hours = pd.DatetimeIndex(hours)
-    folder = Path(cache) / "references" / name
+    folder = Path(cache) / "references" / grid_name(target_lat, target_lon) / name
     folder.mkdir(parents=True, exist_ok=True)
     frames = []
     for day in sorted({(hour - pd.Timedelta(hours=1)).normalize() for hour in hours}):
