@@ -1,4 +1,4 @@
-"""Lists the forecasts and references of a sources file, with the initialisations available in each.
+"""Lists the forecasts and references of a sources file, with the period each one covers.
 
 uv run python scripts/list_sources.py --config configs/sources.yaml
 """
@@ -6,26 +6,33 @@ uv run python scripts/list_sources.py --config configs/sources.yaml
 import argparse
 import logging
 
-from precipitation_benchmark.config import parse_args_with_config, read_config
-from precipitation_benchmark.data.forecasts import open_catalog_dataset
+from precipitation_benchmark.config import parse_args_with_config
+from precipitation_benchmark.data.inventory import describe_source
 
 
 def main():
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", default="configs/sources.yaml")
-    args, _ = parse_args_with_config(parser)
-    sources = read_config(args.config)
+    _, sources = parse_args_with_config(parser)
     logger = logging.getLogger("sources")
     for group in ("forecasts", "references"):
+        logger.info("\n%s", group.capitalize())
         for name, source in sources[group].items():
-            if "catalog" not in source:
-                logger.info("%-24s %s", name, source["type"])
-                continue
-            dataset = open_catalog_dataset(source["catalog"])
-            times = dataset["init_time" if "init_time" in dataset.coords else "time"].values
-            members = dataset.sizes.get(source.get("member_dim", ""), 1)
-            logger.info("%-24s %s to %s, %d members", name, str(times[0])[:16], str(times[-1])[:16], members)
+            info = describe_source(source)
+            if "error" in info:
+                text = f"error: {info['error']}"
+            elif "first" not in info:
+                text = info["note"]
+            else:
+                text = f"{info['first']} to {info['last']}"
+                if "members" in info:
+                    text += f", {info['members']} member{'s' if info['members'] > 1 else ''}"
+                if info["steps_hours"]:
+                    text += f", steps of {'/'.join(f'{hours:g}' for hours in info['steps_hours'])} h"
+                if "note" in info:
+                    text += f" ({info['note']})"
+            logger.info("  %-24s %s", name, text)
 
 
 if __name__ == "__main__":

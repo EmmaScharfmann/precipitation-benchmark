@@ -1,4 +1,6 @@
-# Forecasts and references the benchmark can read.
+# Forecasts and references the benchmark can read. Datasets of the dynamical.org catalog left out: analyses (not
+# forecasts), projected grids (HRRR, HRDPS, RRFS, REFS: regridding not implemented), and datasets without a usable
+# precipitation total (IFS ENS 0.1°: instantaneous rate only; GEFS 0.5°: convective only).
 #
 # Forecast `kind` says how precipitation is stored (see processing/accumulation.py): `rate` is the average rate since
 # the previous step in kg m-2 s-1 (mm/s); `depth_mm` the depth over each step. `regrid: true` averages a finer grid
@@ -64,7 +66,9 @@ references:
     samples_per_hour: 2
     to_mm_per_hour: 3600.0
   meteo_france_gauges:
-    type: meteo_france_gauges  # about 1,600 hourly gauges, mainland France
+    type: meteo_france_gauges
+    coverage: about 1,600 hourly gauges in mainland France, any period (Météo-France open data)
     min_fraction: 0.9
   euradclim:
-    type: euradclim  # gauge-adjusted European radar, 2013 to 2023; needs KNMI_API_KEY
+    type: euradclim
+    coverage: gauge-adjusted European radar, hourly, 2013 to 2023 (needs KNMI_API_KEY)
