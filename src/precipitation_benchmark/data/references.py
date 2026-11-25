@@ -41,7 +41,12 @@ def sub_hourly_depths(rate, hours, samples_per_hour, units_per_hour_in_mm):
 
     Returns:
         `xr.DataArray`: hourly depths in mm; an hour with a missing sample is missing.
+
+    Raises:
+        `ValueError`: when `rate` holds no sample at all, for instance after the end of an archive.
     """
+    if rate.sizes["time"] == 0:
+        raise ValueError("no sample in these hours")
     step = pd.Timedelta(hours=1) / samples_per_hour
     frames = []
     for end in pd.DatetimeIndex(hours):

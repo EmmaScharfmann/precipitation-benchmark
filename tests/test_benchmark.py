@@ -127,3 +127,29 @@ def test_cache_folders_differ_by_region_and_members(tmp_path, monkeypatch):
         )
         assert field.sizes["latitude"] == len(latitudes) and field.sizes["member"] == (members or 4)
     assert len(list((tmp_path / "forecasts").glob("*/fake/*/*.nc"))) == 3
+
+
+def test_reference_hours_after_the_archive_are_missing_not_an_error(tmp_path, monkeypatch):
+    from precipitation_benchmark.data import references
+
+    times = pd.date_range("2025-12-31T00:15", "2025-12-31T23:45", freq="15min")
+    latitude, longitude = np.arange(44.0, 47.01, 0.1), np.arange(1.0, 4.01, 0.1)
+    rate = np.full((len(times), len(latitude), len(longitude)), 0.001)
+    archive = xr.Dataset(
+        {"precipitation": (("time", "latitude", "longitude"), rate)},
+        coords={"time": times, "latitude": latitude, "longitude": longitude},
+    )
+    monkeypatch.setattr(references, "open_store", lambda url: archive)
+    reference = {
+        "type": "pardig",
+        "url": "",
+        "variable": "precipitation",
+        "samples_per_hour": 4,
+        "to_mm_per_hour": 1000.0,
+    }
+    box = {"south": 45.0, "north": 46.0, "west": 2.0, "east": 3.0}
+    latitudes, longitudes = benchmark.target_grid(box, 0.25)
+    hours = pd.date_range("2025-12-31T22:00", "2026-01-01T02:00", freq="h")
+    hourly = references.load_reference("pardig", reference, hours, box, latitudes, longitudes, tmp_path)
+    assert np.allclose(hourly.sel(time="2025-12-31T23:00"), 1.0)
+    assert np.isnan(hourly.sel(time=slice("2026-01-01T01:00", None))).all()
