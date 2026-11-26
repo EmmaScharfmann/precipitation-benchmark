@@ -196,6 +196,8 @@ def scores_from_sums(sums, thresholds, sizes=(), members=1):
         )
         scores[f"sedi_{name}"] = sedi(hits, misses, false, correct)
         scores[f"frequency_bias_{name}"] = (hits + false) / (hits + misses) if hits + misses else np.nan
+        scores[f"probability_of_detection_{name}"] = hits / (hits + misses) if hits + misses else np.nan
+        scores[f"success_ratio_{name}"] = hits / (hits + false) if hits + false else np.nan
         scores[f"brier_{name}"] = sums["brier"][i] / count
         if members > 1:
             scores[f"roc_area_{name}"] = roc_area(sums["roc_events"][i], sums["roc_non_events"][i])

@@ -2,5 +2,5 @@
 #   python scripts/evaluate.py --config configs/conus.yaml
 extends: france.yaml
 region: conus
-references: [pardig, mrms]
+references: [pardig, imerg, mrms]
 output_dir: outputs/conus

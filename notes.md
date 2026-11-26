@@ -11,8 +11,9 @@
 - PARDIG's public archive (`gs://pardig_1/NRT/zarr/2016_to_2025/`) holds 15-minute rates in m/h from 2016-01-01
   07:45 to 2025-12-31; later dates need the live store.
 - MRMS on dynamical.org: hourly rates from 2014-11, pass 1, pass 2 and radar-only variants.
-- IMERG is half-hourly; whether its time labels mark the start or the end of each half hour is not checked yet
-  (`label_offset_minutes` in the sources file).
+- IMERG (Late Run, V07) is half-hourly and labelled by the start of each half hour: its archive starts at 1998-01-01
+  00:00, and on 2025-10-21 over France its hourly fields correlate with PARDIG at 0.79 with a 30-minute offset, 0.73
+  without, 0.56 with -30 minutes.
 
 ## Decisions
 

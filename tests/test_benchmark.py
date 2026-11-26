@@ -55,6 +55,7 @@ def test_benchmark_scores_every_forecast_and_lead_time(tmp_path, monkeypatch):
         "references": ["reference"],
         "members": "all",
         "fss_sizes_cells": [1, 3],
+        "bootstrap_samples": 20,
         "cache_dir": str(tmp_path / "cache"),
         "output_dir": str(tmp_path / "out"),
     }
@@ -79,6 +80,17 @@ def test_benchmark_scores_every_forecast_and_lead_time(tmp_path, monkeypatch):
     assert len(cached) == 3
     again = benchmark.run(settings, sources)  # read back from the cache
     assert np.allclose(again.value.astype(float).fillna(-1), table.value.astype(float).fillna(-1))
+    assert table.difference_to_baseline[table.forecast == "ensemble"].fillna(0).eq(0).all()  # the baseline
+
+    import matplotlib
+
+    matplotlib.use("Agg")
+    from precipitation_benchmark.visualization import plots
+
+    plots.scorecard_figure(table, ["reference"], "ensemble", lead_days=(1, 2))
+    plots.performance_diagram(table, ["reference"], lead_time_hours=24)
+    plots.rain_characteristics_figure(table, ["reference"], lead_days=(1, 2))
+    plots.lead_time_figure(table, "reference", single_forecasts=["single"])
 
 
 def test_initialisations_with_different_lead_times_share_one_window_per_lead(tmp_path, monkeypatch):

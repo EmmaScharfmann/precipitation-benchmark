@@ -61,9 +61,10 @@ references:
     to_mm_per_hour: 3600.0
   imerg:
     type: catalog
-    catalog: nasa-imerg-analysis-late  # global satellite estimate, half-hourly
+    catalog: nasa-imerg-analysis-late  # global satellite estimate, gauge-adjusted where available, 0.1°, half-hourly
     variable: precipitation_surface
     samples_per_hour: 2
+    label_offset_minutes: 30  # labelled by the start of each half hour; best match with PARDIG at this offset
     to_mm_per_hour: 3600.0
   meteo_france_gauges:
     type: meteo_france_gauges

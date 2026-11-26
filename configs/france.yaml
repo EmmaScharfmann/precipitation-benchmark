@@ -14,7 +14,7 @@ period:
 lead_times_hours: {first: 6, last: 240, step: 6}
 accumulation_hours: 6  # 'native' scores each model on its own steps
 forecasts: [aifs_single, aifs_ens, ifs_ens, gfs, gefs, weathernext2]
-references: [pardig, meteo_france_gauges]
+references: [pardig, imerg, meteo_france_gauges]
 members: 10  # first members of each ensemble; 'all' keeps every member
 common_cases: true  # score every forecast on the same initialisations
 thresholds_mm: [0.1, 1, 5, 10]

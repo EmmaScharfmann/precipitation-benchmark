@@ -34,6 +34,15 @@ def main():
             figures["fss_scale"] = plots.fss_scale_figure(table, reference, cell_km=cell_km)
         for name, figure in figures.items():
             figure.savefig(output / f"{name}_{reference}.png", dpi=130)
+    references = [name for name in settings["references"] if (table.reference == name).any()]
+    baseline = settings.get("baseline_forecast") or settings["forecasts"][0]
+    summary = {
+        "scorecard": plots.scorecard_figure(table, references, baseline),
+        "performance_diagram": plots.performance_diagram(table, references),
+        "rain_characteristics": plots.rain_characteristics_figure(table, references),
+    }
+    for name, figure in summary.items():
+        figure.savefig(output / f"{name}.png", dpi=130, bbox_inches="tight")
 
 
 if __name__ == "__main__":

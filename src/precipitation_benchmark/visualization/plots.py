@@ -112,3 +112,161 @@ def reliability_figure(details, reference, lead_time_hours, threshold="1mm"):
     ax.legend(fontsize=8)
     figure.tight_layout()
     return figure
+
+
+LOWER_IS_BETTER = ("crps", "rmse", "mae", "brier")
+SCORECARD_SCORES = (
+    ("ensemble_crps_mm", "CRPS"),
+    ("rmse_mm", "RMSE"),
+    ("brier_1mm", "Brier ≥1 mm"),
+    ("brier_10mm", "Brier ≥10 mm"),
+    ("ets_1mm", "ETS ≥1 mm"),
+    ("sedi_10mm", "SEDI ≥10 mm"),
+    ("roc_area_1mm", "ROC area ≥1 mm"),
+    ("fss_1mm_5cells", "FSS ≥1 mm, 5 cells"),
+)
+
+
+def improvement(score, value, baseline_value, low, high):
+    """Relative improvement over the baseline in percent (positive is better), and whether its interval excludes 0."""
+    if not np.isfinite(baseline_value) or baseline_value == 0:
+        return np.nan, False
+    sign = -1 if score.startswith(LOWER_IS_BETTER) or "_crps" in score else 1
+    return sign * value / abs(baseline_value) * 100, bool(low > 0 or high < 0)
+
+
+def scorecard_figure(table, references, baseline, scores=SCORECARD_SCORES, lead_days=(1, 2, 3, 5, 7, 10)):
+    """Relative improvement of every forecast over the baseline, per score and lead time, one panel per reference.
+
+    Green is better than the baseline, red worse; cells whose paired confidence interval includes zero are faded and
+    unlabelled, so only significant differences stand out.
+
+    Args:
+        table (`pd.DataFrame`): rows of `scores.csv`, with differences to the baseline.
+        references (`list(str)`): references to show, one panel each.
+        baseline (`str`): the forecast the differences are taken against.
+        scores (`tuple`, *optional*, defaults to `SCORECARD_SCORES`): `(score, label)` pairs.
+        lead_days (`tuple(int)`, *optional*): lead times shown, in days.
+    """
+    import matplotlib.pyplot as plt
+
+    forecasts = [name for name in table.forecast.unique() if name != baseline]
+    labels = [f"{forecast} · {label}" for forecast in forecasts for _, label in scores]
+    figure, axes = plt.subplots(
+        1,
+        len(references),
+        figsize=(1.2 + 0.55 * len(lead_days) * len(references) + 2.5, 0.28 * len(labels) + 1.5),
+        squeeze=False,
+        sharey=True,
+    )
+    for ax, reference in zip(axes[0], references):
+        rows = table[(table.reference == reference) & table.lead_time_hours.isin([d * 24 for d in lead_days])]
+        grid = np.full((len(labels), len(lead_days)), np.nan)
+        significant = np.zeros_like(grid, dtype=bool)
+        for i, (forecast, (score, _)) in enumerate([(f, s) for f in forecasts for s in scores]):
+            for j, day in enumerate(lead_days):
+                row = rows[(rows.forecast == forecast) & (rows.score == score) & (rows.lead_time_hours == day * 24)]
+                base = rows[(rows.forecast == baseline) & (rows.score == score) & (rows.lead_time_hours == day * 24)]
+                if row.empty or base.empty or pd.isna(row.difference_to_baseline.iloc[0]):
+                    continue
+                grid[i, j], significant[i, j] = improvement(
+                    score,
+                    row.difference_to_baseline.iloc[0],
+                    base.value.iloc[0],
+                    row.difference_low.iloc[0],
+                    row.difference_high.iloc[0],
+                )
+        limit = np.nanpercentile(np.abs(grid), 95) if np.isfinite(grid).any() else 1
+        image = ax.imshow(
+            np.clip(grid, -limit, limit),
+            cmap="RdYlGn",
+            vmin=-limit,
+            vmax=limit,
+            aspect="auto",
+            alpha=np.where(significant, 1.0, 0.25),
+        )
+        for (i, j), value in np.ndenumerate(grid):
+            if significant[i, j]:
+                text = f"{value:+.0f}" if abs(value) < 100 else (">+99" if value > 0 else "<-99")
+                ax.text(j, i, text, ha="center", va="center", fontsize=7)
+        for boundary in range(len(scores), len(labels), len(scores)):
+            ax.axhline(boundary - 0.5, color="k", lw=1)
+        ax.set_xticks(range(len(lead_days)), [f"d{d}" for d in lead_days])
+        ax.set_title(f"vs {reference}")
+    axes[0][0].set_yticks(range(len(labels)), labels, fontsize=7)
+    figure.colorbar(image, ax=axes[0].tolist(), label=f"improvement over {baseline} (%)", shrink=0.6)
+    figure.suptitle(f"Scorecard against {baseline}: significant differences labelled, others faded")
+    return figure
+
+
+def performance_diagram(table, references, lead_time_hours=72, thresholds=("1mm", "10mm")):
+    """Probability of detection against success ratio, with CSI contours and frequency-bias lines.
+
+    A forecast that rains more moves up (more detections) and left (more false alarms) along a bias line; the diagram
+    shows whether its CSI gain comes from skill or only from raining more.
+    """
+    import matplotlib.pyplot as plt
+
+    figure, axes = plt.subplots(1, len(references), figsize=(4.8 * len(references), 4.6), squeeze=False)
+    ratio, detection = np.meshgrid(np.linspace(0.01, 1, 200), np.linspace(0.01, 1, 200))
+    csi = 1 / (1 / ratio + 1 / detection - 1)
+    markers = ["o", "s", "^", "D"]
+    for ax, reference in zip(axes[0], references):
+        lines = ax.contour(ratio, detection, csi, levels=np.arange(0.1, 1, 0.1), colors="0.7", linewidths=0.6)
+        ax.clabel(lines, fmt="%.1f", fontsize=6)
+        for bias in (0.5, 0.8, 1, 1.25, 1.5, 2, 3):
+            x = np.linspace(0.01, 1, 50)
+            ax.plot(x, x * bias, ls="--", color="0.6", lw=0.6)
+            ax.text(min(1, 1 / bias) * 0.97, min(1, bias) * 0.97, f"{bias:g}", fontsize=6, color="0.4")
+        rows = table[(table.reference == reference) & (table.lead_time_hours == lead_time_hours)]
+        for color, (forecast, values) in zip(plt.cm.tab10.colors, rows.groupby("forecast")):
+            for marker, threshold in zip(markers, thresholds):
+                pick = values.set_index("score").value
+                key_d, key_s = f"probability_of_detection_{threshold}", f"success_ratio_{threshold}"
+                if key_d in pick and key_s in pick:
+                    ax.plot(pick[key_s], pick[key_d], marker, color=color, label=f"{forecast} ≥{threshold[:-2]} mm")
+        ax.set(
+            xlim=(0, 1),
+            ylim=(0, 1),
+            xlabel="success ratio (1 - false alarm ratio)",
+            ylabel="probability of detection",
+            title=f"vs {reference}, day {lead_time_hours / 24:g}",
+        )
+    axes[0][0].legend(fontsize=6, loc="lower right")
+    figure.tight_layout()
+    return figure
+
+
+def rain_characteristics_figure(table, references, lead_days=(1, 3, 5, 10)):
+    """How each forecast rains compared with each reference: wet fraction, heavy-rain percentiles, frequency bias.
+
+    Rows are references, columns are properties; the reference's own value is the black line where it exists.
+    """
+    import matplotlib.pyplot as plt
+
+    properties = (
+        ("wet_fraction_0.1mm", "reference_wet_fraction_0.1mm", "share of wet windows (≥0.1 mm)"),
+        ("q99_mm", "reference_q99_mm", "99th percentile (mm)"),
+        ("q99.9_mm", "reference_q99.9_mm", "99.9th percentile (mm)"),
+        ("frequency_bias_1mm", None, "frequency bias ≥1 mm"),
+        ("frequency_bias_10mm", None, "frequency bias ≥10 mm"),
+    )
+    figure, axes = plt.subplots(
+        len(references), len(properties), figsize=(3.4 * len(properties), 2.9 * len(references)), squeeze=False
+    )
+    leads = [d * 24 for d in lead_days]
+    for row_axes, reference in zip(axes, references):
+        rows = table[(table.reference == reference) & table.lead_time_hours.isin(leads)]
+        for ax, (score, observed, title) in zip(row_axes, properties):
+            for forecast, values in rows[rows.score == score].groupby("forecast"):
+                values = values.sort_values("lead_time_hours")
+                ax.plot(values.lead_time_hours / 24, values.value.astype(float), marker=".", label=forecast)
+            truth = rows[rows.score == observed].value.astype(float) if observed else pd.Series([1.0])
+            if len(truth):
+                ax.axhline(truth.mean(), color="k", lw=1.2)
+            ax.set(title=title, xlabel="lead time (days)")
+        row_axes[0].set_ylabel(reference)
+    axes[0][0].legend(fontsize=7)
+    figure.suptitle("How each forecast rains; black: the reference (or a perfect bias of 1)")
+    figure.tight_layout()
+    return figure
