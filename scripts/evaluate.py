@@ -37,6 +37,11 @@ def main():
     references = [name for name in settings["references"] if (table.reference == name).any()]
     baseline = settings.get("baseline_forecast") or settings["forecasts"][0]
     summary = {
+        "rmse_by_reference": plots.score_by_reference_figure(table, "rmse_mm", references, title="RMSE of the mean"),
+        "rmse_relative": plots.score_by_reference_figure(
+            table, "rmse_mm", references, relative_to=baseline, title=f"RMSE of the mean, compared with {baseline}"
+        ),
+        "crps_by_reference": plots.score_by_reference_figure(table, "ensemble_crps_mm", references, title="CRPS"),
         "scorecard": plots.scorecard_figure(
             table, [f for f in settings["forecasts"] if f != baseline], references, baseline
         ),

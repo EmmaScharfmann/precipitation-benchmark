@@ -305,3 +305,56 @@ def rain_characteristics_figure(table, references, lead_days=(1, 3, 5, 10)):
     figure.suptitle("How each forecast rains; black: the reference (or a perfect bias of 1)")
     figure.tight_layout()
     return figure
+
+
+def score_by_reference_figure(
+    table, score, references, forecasts=None, title=None, relative_to=None, daily=True, intervals=False
+):
+    """One score against lead time, one panel per reference, one line per forecast.
+
+    Args:
+        table (`pd.DataFrame`): rows of `scores.csv`.
+        score (`str`): the score to show, e.g. `rmse_mm`.
+        references (`list(str)`): references, one panel each.
+        forecasts (`list(str)`, *optional*): forecasts to show; all by default.
+        title (`str`, *optional*): figure title; the score name by default.
+        relative_to (`str`, *optional*): show each forecast's difference to this one, in percent of its value, which
+            makes small differences between close forecasts visible.
+        daily (`bool`, *optional*, defaults to `True`): average the windows of each lead day, which removes the
+            daily cycle of rain from short windows.
+        intervals (`bool`, *optional*, defaults to `False`): shade confidence intervals (only without `daily`).
+    """
+    import matplotlib.pyplot as plt
+
+    rows = table[table.score == score].copy()
+    rows["value"] = rows.value.astype(float)
+    if forecasts is not None:
+        rows = rows[rows.forecast.isin(forecasts + ([relative_to] if relative_to else []))]
+    rows["lead"] = np.ceil(rows.lead_time_hours / 24) if daily else rows.lead_time_hours / 24
+    figure, axes = plt.subplots(1, len(references), figsize=(4.6 * len(references), 3.6), squeeze=False, sharey=True)
+    for ax, reference in zip(axes[0], references):
+        selected = rows[rows.reference == reference]
+        curves = selected.groupby(["forecast", "lead"]).value.mean().unstack("forecast")
+        if relative_to is not None:
+            curves = (curves.div(curves[relative_to], axis=0) - 1) * 100
+            ax.axhline(0, color="k", lw=0.8)
+        for forecast in curves.columns:
+            if relative_to is not None and forecast == relative_to:
+                continue
+            line = ax.plot(curves.index, curves[forecast], marker=".", label=forecast)[0]
+            if intervals and not daily and relative_to is None:
+                values = selected[selected.forecast == forecast].sort_values("lead")
+                ax.fill_between(
+                    values.lead,
+                    values.low.astype(float),
+                    values.high.astype(float),
+                    color=line.get_color(),
+                    alpha=0.12,
+                )
+        ax.set(title=f"vs {reference}", xlabel="lead time (days)")
+    label = f"{score}, % difference to {relative_to}" if relative_to else score
+    axes[0][0].set_ylabel(label)
+    axes[0][0].legend(fontsize=8)
+    figure.suptitle(title or label)
+    figure.tight_layout()
+    return figure
