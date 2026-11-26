@@ -6,6 +6,7 @@ onto the evaluation grid. Days are cached, so a reference is read once for all f
 
 import logging
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
@@ -71,14 +72,17 @@ def read_time_steps(reference, stamps, box):
     Raises:
         `ValueError`: when none of the time steps exists.
     """
-    frames = []
-    for stamp in stamps:
+
+    def read_step(stamp):
         try:
             dataset = open_store(reference["steps_url"].format(time=stamp))
         except Exception:  # a time step that was never published
-            continue
+            return None
         field = select_box(dataset[reference["variable"]].drop_vars("time", errors="ignore"), box, margin=0.5)
-        frames.append(field.load().expand_dims(time=[stamp]))
+        return field.load().expand_dims(time=[stamp])
+
+    with ThreadPoolExecutor(reference.get("step_workers", 8)) as pool:  # small files: mostly waiting on the network
+        frames = [frame for frame in pool.map(read_step, stamps) if frame is not None]
     if not frames:
         raise ValueError("no sample in these hours")
     return xr.concat(frames, dim="time")
