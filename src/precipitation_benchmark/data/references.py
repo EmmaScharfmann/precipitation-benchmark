@@ -12,7 +12,7 @@ import pandas as pd
 import xarray as xr
 
 from precipitation_benchmark.data.forecasts import open_catalog_dataset, portable
-from precipitation_benchmark.processing.regridding import grid_name, regrid, select_box
+from precipitation_benchmark.processing.regridding import ConservativeRegridder, grid_name, regrid, select_box
 
 
 logger = logging.getLogger(__name__)
@@ -59,7 +59,7 @@ def sub_hourly_depths(rate, hours, samples_per_hour, units_per_hour_in_mm):
 
 
 def read_reference_day(reference, day, box, target_lat, target_lon):
-    """Reads the 24 hours ending on `day` + 1 h ... `day` + 24 h of a gridded reference, on the target grid.
+    """Reads the 24 hours ending on `day` + 1 h ... `day` + 24 h of PARDIG, on the target grid.
 
     Args:
         reference (`dict`): the reference's entry in `configs/sources.yaml`.
@@ -79,34 +79,86 @@ def read_reference_day(reference, day, box, target_lat, target_lon):
         first = hours[0] - pd.Timedelta(hours=1) + pd.Timedelta(hours=1) / samples
         rate = rate.sel(time=slice(first, hours[-1])).load()
         hourly = sub_hourly_depths(rate, hours, samples, reference["to_mm_per_hour"])
-    elif reference["type"] == "catalog":
-        dataset = open_catalog_dataset(reference["catalog"])
-        rate = select_box(dataset[reference["variable"]], box, margin=0.5)
-        available = pd.DatetimeIndex(rate.time.values)
-        frames = []
-        for hour in hours:  # one hour at a time: a CONUS hour of MRMS is already 15 million cells
-            samples = reference.get("samples_per_hour", 1)
-            stamps = pd.date_range(hour - pd.Timedelta(hours=1) / samples * (samples - 1), hour, periods=samples)
-            stamps = stamps - pd.Timedelta(reference.get("label_offset_minutes", 0), "min")
-            if np.all(stamps.isin(available)):
-                field = rate.sel(time=stamps).load().mean("time", skipna=False) * reference["to_mm_per_hour"]
-                frames.append(regrid(field, target_lat, target_lon))
-            else:
-                frames.append(
-                    xr.DataArray(
-                        np.full((len(target_lat), len(target_lon)), np.nan, "float32"),
-                        dims=("latitude", "longitude"),
-                        coords={"latitude": target_lat, "longitude": target_lon},
-                    )
-                )
-        return xr.concat([f.drop_vars("time", errors="ignore") for f in frames], dim=pd.Index(hours, name="time"))
     else:
         raise ValueError(f"unknown gridded reference type {reference['type']!r}")
     return regrid(hourly.transpose("time", "latitude", "longitude"), target_lat, target_lon)
 
 
+def sample_times(hours, reference):
+    """Times of the samples that make up each hour: `samples_per_hour` samples ending with the hour, shifted back by
+    `label_offset_minutes` for sources labelled by the start of each interval."""
+    samples = reference.get("samples_per_hour", 1)
+    offset = pd.Timedelta(reference.get("label_offset_minutes", 0), "min")
+    step = pd.Timedelta(hours=1) / samples
+    return [pd.date_range(hour - step * (samples - 1), hour, periods=samples) - offset for hour in hours]
+
+
+def read_catalog_hours(reference, hours, box, target_lat, target_lon, tile=256, min_coverage=0.9):
+    """Hourly depths of a catalog analysis on the target grid, read the way the data is stored.
+
+    Analyses such as MRMS and IMERG are stored for long time series: each chunk holds weeks of one small tile.
+    Reading one hour at a time would decompress those weeks for every hour, so the data is read one storage block of
+    time at a time, tile by tile, and each tile is conservatively regridded as it is read.
+
+    Args:
+        reference (`dict`): the reference's entry in `configs/sources.yaml`.
+        hours (`pd.DatetimeIndex`): ends of the hours wanted.
+        box (`dict`): region limits.
+        target_lat (`np.ndarray`): target latitudes.
+        target_lon (`np.ndarray`): target longitudes.
+        tile (`int`, *optional*, defaults to 256): source cells read at once along each spatial axis.
+        min_coverage (`float`, *optional*, defaults to 0.9): share of a target cell that must be observed.
+
+    Returns:
+        `xr.DataArray` of shape `(time, latitude, longitude)`: hourly depths in mm; an hour with a missing sample is
+        missing.
+    """
+    field = open_catalog_dataset(reference["catalog"])[reference["variable"]]
+    block_length = (field.encoding.get("chunks") or (1,))[0]
+    available = pd.DatetimeIndex(field.time.values)
+    rate = select_box(field, box, margin=0.5)
+    regridder = ConservativeRegridder(
+        rate.latitude.values, rate.longitude.values, target_lat, target_lon, min_coverage
+    )
+    stamps = sample_times(hours, reference)
+    wanted = pd.DatetimeIndex(sorted({stamp for group in stamps for stamp in group if stamp in available}))
+    positions = available.get_indexer(wanted)
+    total = np.zeros((len(wanted), len(target_lat), len(target_lon)))
+    area = np.zeros_like(total)
+    rows, columns = rate.sizes["latitude"], rate.sizes["longitude"]
+    for block in np.unique(positions // block_length):
+        inside = np.flatnonzero(positions // block_length == block)
+        for top in range(0, rows, tile):
+            lat_weights = regridder.lat_weights[:, top : top + tile]
+            for left in range(0, columns, tile):
+                lon_weights = regridder.lon_weights[:, left : left + tile]
+                part = rate.isel(
+                    time=positions[inside], latitude=slice(top, top + tile), longitude=slice(left, left + tile)
+                ).values
+                observed = np.isfinite(part)
+                total[inside] += lat_weights @ np.where(observed, part, 0.0) @ lon_weights.T
+                area[inside] += lat_weights @ observed.astype("float64") @ lon_weights.T
+        logger.info("read %s up to %s", reference["catalog"], wanted[inside[-1]])
+    with np.errstate(invalid="ignore", divide="ignore"):
+        mean = total / area
+    mean[area < min_coverage * regridder.full_area] = np.nan
+    index = {stamp: i for i, stamp in enumerate(wanted)}
+    hourly = np.full((len(hours), len(target_lat), len(target_lon)), np.nan)
+    for i, group in enumerate(stamps):
+        if all(stamp in index for stamp in group):
+            hourly[i] = mean[[index[stamp] for stamp in group]].mean(0) * reference["to_mm_per_hour"]
+    return xr.DataArray(
+        hourly.astype("float32"),
+        dims=("time", "latitude", "longitude"),
+        coords={"time": pd.DatetimeIndex(hours), "latitude": target_lat, "longitude": target_lon},
+    )
+
+
 def load_reference(name, reference, hours, box, target_lat, target_lon, cache):
-    """Hourly depths of a gridded reference for the given hours, read and cached one day at a time.
+    """Hourly depths of a gridded reference for the given hours, cached one day at a time.
+
+    PARDIG is read day by day. Catalog analyses are read for every missing day at once, in their storage blocks,
+    then cached per day.
 
     Args:
         name (`str`): reference name, used for the cache folder.
@@ -123,8 +175,18 @@ def load_reference(name, reference, hours, box, target_lat, target_lon, cache):
     hours = pd.DatetimeIndex(hours)
     folder = Path(cache) / "references" / grid_name(target_lat, target_lon) / name
     folder.mkdir(parents=True, exist_ok=True)
+    days = sorted({(hour - pd.Timedelta(hours=1)).normalize() for hour in hours})
+    missing = [day for day in days if not (folder / f"{day:%Y%m%d}.nc").exists()]
+    if missing and reference["type"] == "catalog":
+        day_hours = pd.DatetimeIndex([day + pd.Timedelta(hours=h) for day in missing for h in range(1, 25)])
+        hourly = read_catalog_hours(reference, day_hours, box, target_lat, target_lon)
+        for day in missing:
+            portable(hourly.sel(time=slice(day + pd.Timedelta(hours=1), day + pd.Timedelta(hours=24)))).to_netcdf(
+                folder / f"{day:%Y%m%d}.nc"
+            )
+        logger.info("%s: cached %d days", name, len(missing))
     frames = []
-    for day in sorted({(hour - pd.Timedelta(hours=1)).normalize() for hour in hours}):
+    for day in days:
         path = folder / f"{day:%Y%m%d}.nc"
         if not path.exists():
             try:

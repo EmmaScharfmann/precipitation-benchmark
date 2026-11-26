@@ -165,3 +165,40 @@ def test_reference_hours_after_the_archive_are_missing_not_an_error(tmp_path, mo
     hourly = references.load_reference("pardig", reference, hours, box, latitudes, longitudes, tmp_path)
     assert np.allclose(hourly.sel(time="2025-12-31T23:00"), 1.0)
     assert np.isnan(hourly.sel(time=slice("2026-01-01T01:00", None))).all()
+
+
+def test_catalog_analyses_read_in_storage_blocks_match_hour_by_hour(tmp_path, monkeypatch):
+    from precipitation_benchmark.data import references
+    from precipitation_benchmark.processing.regridding import regrid
+
+    times = pd.date_range("2025-10-01T00:00", periods=60, freq="30min")  # labelled by the start of each half hour
+    latitude, longitude = np.arange(44.005, 45.0, 0.01)[::-1], np.arange(2.005, 3.0, 0.01)
+    rng = np.random.default_rng(2)
+    rate = rng.gamma(0.5, 1e-4, (len(times), len(latitude), len(longitude)))
+    rate[:, -40:, :40] = np.nan  # an unobserved south-west corner (latitudes are descending)
+    field = xr.DataArray(
+        rate,
+        dims=("time", "latitude", "longitude"),
+        coords={"time": times, "latitude": latitude, "longitude": longitude},
+    )
+    field.encoding["chunks"] = (7, 50, 50)  # blocks of 7 half hours, not aligned with hours
+    monkeypatch.setattr(references, "open_catalog_dataset", lambda name: xr.Dataset({"rate": field}))
+    reference = {
+        "type": "catalog",
+        "catalog": "fake",
+        "variable": "rate",
+        "samples_per_hour": 2,
+        "label_offset_minutes": 30,
+        "to_mm_per_hour": 3600.0,
+    }
+    box = {"south": 44.1, "north": 44.9, "west": 2.1, "east": 2.9}
+    latitudes, longitudes = benchmark.target_grid(box, 0.25)
+    hours = pd.date_range("2025-10-01T01:00", periods=20, freq="h")
+    blocks = references.read_catalog_hours(reference, hours, box, latitudes, longitudes, tile=30)
+    for i, hour in enumerate(hours):
+        stamps = [hour - pd.Timedelta(minutes=60), hour - pd.Timedelta(minutes=30)]
+        direct = regrid(field.sel(time=stamps).mean("time", skipna=False) * 3600.0, latitudes, longitudes)
+        assert np.allclose(blocks[i], direct, equal_nan=True, atol=1e-5)
+    assert np.isnan(blocks[:, 0, 0]).all() and np.isfinite(blocks[:, -1, -1]).all()
+    late = references.read_catalog_hours(reference, pd.DatetimeIndex(["2025-10-02T12:00"]), box, latitudes, longitudes)
+    assert np.isnan(late).all()  # after the end of the data
