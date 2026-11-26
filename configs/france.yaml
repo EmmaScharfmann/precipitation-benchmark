@@ -23,4 +23,5 @@ bootstrap_samples: 500  # resamples of the initialisations for confidence interv
 confidence: 0.9  # central interval reported as low and high
 baseline_forecast: ifs_ens  # differences to this forecast get their own intervals
 cache_dir: data
+workers: 8  # downloads run at the same time
 output_dir: outputs/france

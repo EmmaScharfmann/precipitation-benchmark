@@ -32,7 +32,7 @@ def test_benchmark_scores_every_forecast_and_lead_time(tmp_path, monkeypatch):
     datasets = {"fake-ens": fake_forecast(4), "fake-single": fake_forecast(1).isel(ensemble_member=0)}
     monkeypatch.setattr(forecasts, "open_catalog_dataset", lambda name: datasets[name])
 
-    def fake_reference(name, reference, hours, box, latitudes, longitudes, cache):
+    def fake_reference(name, reference, hours, box, latitudes, longitudes, cache, workers=1):
         rng = np.random.default_rng(1)
         values = rng.gamma(0.5, 1, (len(hours), len(latitudes), len(longitudes))) * (
             rng.random((len(hours), 1, 1)) > 0.3
@@ -56,6 +56,7 @@ def test_benchmark_scores_every_forecast_and_lead_time(tmp_path, monkeypatch):
         "members": "all",
         "fss_sizes_cells": [1, 3],
         "bootstrap_samples": 20,
+        "workers": 4,
         "cache_dir": str(tmp_path / "cache"),
         "output_dir": str(tmp_path / "out"),
     }

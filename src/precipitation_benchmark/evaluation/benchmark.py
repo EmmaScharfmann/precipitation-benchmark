@@ -56,7 +56,14 @@ class References:
         cache = self.settings["cache_dir"]
         if reference["type"] in ("pardig", "catalog"):
             self.hourly[name] = load_reference(
-                name, reference, hours, self.box, self.latitudes, self.longitudes, cache
+                name,
+                reference,
+                hours,
+                self.box,
+                self.latitudes,
+                self.longitudes,
+                cache,
+                int(self.settings.get("workers", 8)),
             )
         elif reference["type"] == "euradclim":
             values = observations.load_euradclim(hours, self.latitudes, self.longitudes, cache)
@@ -125,7 +132,17 @@ def run(settings, sources):
     for name in settings["forecasts"]:
         source = sources["forecasts"][name]
         forecasts[name] = load_forecasts(
-            name, source, init_times, leads, box, latitudes, longitudes, hours, settings["cache_dir"], members
+            name,
+            source,
+            init_times,
+            leads,
+            box,
+            latitudes,
+            longitudes,
+            hours,
+            settings["cache_dir"],
+            members,
+            int(settings.get("workers", 8)),
         )
 
     references = References(settings, sources, latitudes, longitudes, box)

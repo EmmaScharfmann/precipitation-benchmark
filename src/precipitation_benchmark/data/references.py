@@ -5,13 +5,14 @@ onto the evaluation grid. Days are cached, so a reference is read once for all f
 """
 
 import logging
+import threading
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 import xarray as xr
 
-from precipitation_benchmark.data.forecasts import open_catalog_dataset, portable
+from precipitation_benchmark.data.forecasts import open_catalog_dataset, parallel, portable, save
 from precipitation_benchmark.processing.regridding import ConservativeRegridder, grid_name, regrid, select_box
 
 
@@ -93,7 +94,7 @@ def sample_times(hours, reference):
     return [pd.date_range(hour - step * (samples - 1), hour, periods=samples) - offset for hour in hours]
 
 
-def read_catalog_hours(reference, hours, box, target_lat, target_lon, tile=256, min_coverage=0.9):
+def read_catalog_hours(reference, hours, box, target_lat, target_lon, tile=256, min_coverage=0.9, workers=8):
     """Hourly depths of a catalog analysis on the target grid, read the way the data is stored.
 
     Analyses such as MRMS and IMERG are stored for long time series: each chunk holds weeks of one small tile.
@@ -108,6 +109,7 @@ def read_catalog_hours(reference, hours, box, target_lat, target_lon, tile=256, 
         target_lon (`np.ndarray`): target longitudes.
         tile (`int`, *optional*, defaults to 256): source cells read at once along each spatial axis.
         min_coverage (`float`, *optional*, defaults to 0.9): share of a target cell that must be observed.
+        workers (`int`, *optional*, defaults to 8): tiles read at the same time.
 
     Returns:
         `xr.DataArray` of shape `(time, latitude, longitude)`: hourly depths in mm; an hour with a missing sample is
@@ -126,18 +128,26 @@ def read_catalog_hours(reference, hours, box, target_lat, target_lon, tile=256, 
     total = np.zeros((len(wanted), len(target_lat), len(target_lon)))
     area = np.zeros_like(total)
     rows, columns = rate.sizes["latitude"], rate.sizes["longitude"]
+    lock = threading.Lock()
+    tiles = [(top, left) for top in range(0, rows, tile) for left in range(0, columns, tile)]
     for block in np.unique(positions // block_length):
         inside = np.flatnonzero(positions // block_length == block)
-        for top in range(0, rows, tile):
+
+        def read_tile(corner, inside=inside):
+            top, left = corner
             lat_weights = regridder.lat_weights[:, top : top + tile]
-            for left in range(0, columns, tile):
-                lon_weights = regridder.lon_weights[:, left : left + tile]
-                part = rate.isel(
-                    time=positions[inside], latitude=slice(top, top + tile), longitude=slice(left, left + tile)
-                ).values
-                observed = np.isfinite(part)
-                total[inside] += lat_weights @ np.where(observed, part, 0.0) @ lon_weights.T
-                area[inside] += lat_weights @ observed.astype("float64") @ lon_weights.T
+            lon_weights = regridder.lon_weights[:, left : left + tile]
+            part = rate.isel(
+                time=positions[inside], latitude=slice(top, top + tile), longitude=slice(left, left + tile)
+            ).values
+            observed = np.isfinite(part)
+            contribution = lat_weights @ np.where(observed, part, 0.0) @ lon_weights.T
+            coverage = lat_weights @ observed.astype("float64") @ lon_weights.T
+            with lock:
+                total[inside] += contribution
+                area[inside] += coverage
+
+        parallel(read_tile, tiles, workers)
         logger.info("read %s up to %s", reference["catalog"], wanted[inside[-1]])
     with np.errstate(invalid="ignore", divide="ignore"):
         mean = total / area
@@ -154,7 +164,7 @@ def read_catalog_hours(reference, hours, box, target_lat, target_lon, tile=256, 
     )
 
 
-def load_reference(name, reference, hours, box, target_lat, target_lon, cache):
+def load_reference(name, reference, hours, box, target_lat, target_lon, cache, workers=8):
     """Hourly depths of a gridded reference for the given hours, cached one day at a time.
 
     PARDIG is read day by day. Catalog analyses are read for every missing day at once, in their storage blocks,
@@ -168,6 +178,7 @@ def load_reference(name, reference, hours, box, target_lat, target_lon, cache):
         target_lat (`np.ndarray`): target latitudes.
         target_lon (`np.ndarray`): target longitudes.
         cache (`str` or `Path`): cache folder.
+        workers (`int`, *optional*, defaults to 8): days (PARDIG) or tiles (catalog) read at the same time.
 
     Returns:
         `xr.DataArray` of shape `(time, latitude, longitude)`: hourly depths in mm, NaN where unavailable.
@@ -179,23 +190,27 @@ def load_reference(name, reference, hours, box, target_lat, target_lon, cache):
     missing = [day for day in days if not (folder / f"{day:%Y%m%d}.nc").exists()]
     if missing and reference["type"] == "catalog":
         day_hours = pd.DatetimeIndex([day + pd.Timedelta(hours=h) for day in missing for h in range(1, 25)])
-        hourly = read_catalog_hours(reference, day_hours, box, target_lat, target_lon)
+        hourly = read_catalog_hours(reference, day_hours, box, target_lat, target_lon, workers=workers)
         for day in missing:
-            portable(hourly.sel(time=slice(day + pd.Timedelta(hours=1), day + pd.Timedelta(hours=24)))).to_netcdf(
-                folder / f"{day:%Y%m%d}.nc"
-            )
+            day_slice = hourly.sel(time=slice(day + pd.Timedelta(hours=1), day + pd.Timedelta(hours=24)))
+            save(portable(day_slice), folder / f"{day:%Y%m%d}.nc")
         logger.info("%s: cached %d days", name, len(missing))
-    frames = []
-    for day in days:
-        path = folder / f"{day:%Y%m%d}.nc"
-        if not path.exists():
+    if missing and reference["type"] == "pardig":
+
+        def read_day(day):
             try:
-                portable(read_reference_day(reference, day, box, target_lat, target_lon)).to_netcdf(path)
+                save(
+                    portable(read_reference_day(reference, day, box, target_lat, target_lon)),
+                    folder / f"{day:%Y%m%d}.nc",
+                )
                 logger.info("%s: cached %s", name, f"{day:%Y-%m-%d}")
             except (KeyError, ValueError, OSError) as error:
                 logger.warning("%s: %s unavailable (%s)", name, f"{day:%Y-%m-%d}", error)
-                continue
-        frames.append(xr.open_dataarray(path).load())
+
+        parallel(read_day, missing, workers)
+    frames = [
+        xr.open_dataarray(folder / f"{day:%Y%m%d}.nc").load() for day in days if (folder / f"{day:%Y%m%d}.nc").exists()
+    ]
     if not frames:
         raise ValueError(f"{name}: no data for the requested hours")
     return xr.concat(frames, dim="time").reindex(time=hours)

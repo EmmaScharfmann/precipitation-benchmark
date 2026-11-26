@@ -5,6 +5,8 @@ from many centres as cloud-optimised Zarr with the same coordinates.
 """
 
 import logging
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
@@ -16,6 +18,29 @@ from precipitation_benchmark.processing.regridding import grid_name, regrid, sel
 
 
 logger = logging.getLogger(__name__)
+
+
+NETCDF_LOCK = threading.Lock()
+
+
+def save(field, path):
+    """Writes a field to netCDF through a temporary file, one writer at a time (the netCDF library is not
+    thread-safe), so an interrupted run never leaves a truncated file in the cache."""
+    temporary = path.with_suffix(".part")
+    with NETCDF_LOCK:
+        field.to_netcdf(temporary)
+    temporary.replace(path)
+
+
+def parallel(function, items, workers):
+    """Calls `function` on every item with `workers` threads; downloads spend most of their time waiting."""
+    if workers <= 1 or len(items) <= 1:
+        for item in items:
+            function(item)
+        return
+    with ThreadPoolExecutor(workers) as pool:
+        for future in [pool.submit(function, item) for item in items]:
+            future.result()  # re-raises the first error
 
 
 def open_catalog_dataset(dataset_id, identifier="precipitation-benchmark"):
@@ -68,7 +93,9 @@ def read_forecast(dataset, source, init_time, lead_times, box, target_lat, targe
     )
 
 
-def load_forecasts(name, source, init_times, lead_times, box, target_lat, target_lon, hours, cache, members=None):
+def load_forecasts(
+    name, source, init_times, lead_times, box, target_lat, target_lon, hours, cache, members=None, workers=8
+):
     """Forecasts of one source for several initialisations, accumulated over `hours`, cached per initialisation.
 
     Args:
@@ -82,6 +109,7 @@ def load_forecasts(name, source, init_times, lead_times, box, target_lat, target
         hours (`int`, *optional*): accumulation window; `None` keeps the source's native steps.
         cache (`str` or `Path`): folder for cached initialisations.
         members (`int`, *optional*): keep only the first `members` members.
+        workers (`int`, *optional*, defaults to 8): initialisations downloaded at the same time.
 
     Returns:
         `xr.DataArray` of shape `(init_time, lead_time, member, latitude, longitude)`, in mm per window, backed by
@@ -95,17 +123,18 @@ def load_forecasts(name, source, init_times, lead_times, box, target_lat, target
     )
     folder.mkdir(parents=True, exist_ok=True)
     first_start = lead_times.min() - np.timedelta64(hours or 0, "h")
-    dataset = None
-    frames = []
-    for init_time in pd.DatetimeIndex(init_times):
-        path = folder / f"{init_time:%Y%m%dT%H}.nc"
-        if not path.exists():
-            if dataset is None:
-                dataset = open_catalog_dataset(source["catalog"])
-            if init_time not in dataset.indexes["init_time"] or init_time < pd.Timestamp(source.get("valid_from", 0)):
-                logger.info("%s: no forecast initialised at %s", name, init_time)
-                continue
-            read_from = max(first_start - np.timedelta64(6, "h"), np.timedelta64(0, "h"))
+    read_from = max(first_start - np.timedelta64(6, "h"), np.timedelta64(0, "h"))
+    init_times = pd.DatetimeIndex(init_times)
+    missing = [init for init in init_times if not (folder / f"{init:%Y%m%dT%H}.nc").exists()]
+    if missing:
+        dataset = open_catalog_dataset(source["catalog"])
+        available = dataset.indexes["init_time"]
+        start = pd.Timestamp(source.get("valid_from", 0))
+        to_read = [init for init in missing if init in available and init >= start]
+        for init in sorted(set(missing) - set(to_read)):
+            logger.info("%s: no forecast initialised at %s", name, init)
+
+        def download(init_time):
             depths = read_forecast(
                 dataset,
                 source,
@@ -118,11 +147,17 @@ def load_forecasts(name, source, init_times, lead_times, box, target_lat, target
             )
             windows = accumulate(depths, hours, start=step_start(dataset.lead_time.values, depths))
             windows = windows.sel(lead_time=[lead for lead in lead_times if lead in windows.lead_time.values])
-            portable(windows).to_netcdf(path)
+            save(portable(windows), folder / f"{init_time:%Y%m%dT%H}.nc")
             logger.info("%s: cached %s", name, init_time)
-        # Opened lazily: the benchmark reads one lead time at a time, so a large region or many members never
-        # has to fit in memory at once.
-        frames.append(xr.open_dataarray(path, chunks={}).expand_dims(init_time=[init_time]))
+
+        parallel(download, to_read, workers)
+    frames = []
+    for init_time in init_times:
+        path = folder / f"{init_time:%Y%m%dT%H}.nc"
+        if path.exists():
+            # Opened lazily: the benchmark reads one lead time at a time, so a large region or many members never
+            # has to fit in memory at once.
+            frames.append(xr.open_dataarray(path, chunks={}).expand_dims(init_time=[init_time]))
     if not frames:
         raise ValueError(f"{name}: no forecast found for the requested initialisations")
     # Window lengths depend on the lead time only. Initialisations can hold different lead times (a forecast cut

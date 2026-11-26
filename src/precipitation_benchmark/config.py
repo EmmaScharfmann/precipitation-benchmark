@@ -74,4 +74,5 @@ def evaluation_parser(description):
     parser.add_argument("--members", help="first members kept per ensemble; 'all' keeps all")
     parser.add_argument("--output_dir", help="folder for scores and figures")
     parser.add_argument("--cache_dir", help="folder for downloaded forecasts and observations")
+    parser.add_argument("--workers", type=int, help="downloads run at the same time")
     return parser
