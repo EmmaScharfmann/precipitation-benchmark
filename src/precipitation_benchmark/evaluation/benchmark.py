@@ -2,6 +2,7 @@
 
 import json
 import logging
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
@@ -12,13 +13,12 @@ from precipitation_benchmark.config import optional_int
 from precipitation_benchmark.data import observations
 from precipitation_benchmark.data.forecasts import load_forecasts
 from precipitation_benchmark.data.references import load_reference
-from precipitation_benchmark.evaluation import metrics
+from precipitation_benchmark.evaluation import components, metrics
 from precipitation_benchmark.processing.accumulation import window_sums
 from precipitation_benchmark.processing.regridding import target_grid
 
 
 logger = logging.getLogger(__name__)
-KILOMETRES_PER_DEGREE = 111.2
 
 
 def initialisation_times(start, end, hours=(0,), every_days=1):
@@ -96,7 +96,6 @@ def run(settings, sources):
     """
     box = settings["regions"][settings["region"]]
     latitudes, longitudes = target_grid(box, settings["grid_degrees"])
-    cell_km = KILOMETRES_PER_DEGREE * settings["grid_degrees"]
     period = settings["period"]
     init_times = initialisation_times(
         settings.get("start", period["start"]),
@@ -107,8 +106,14 @@ def run(settings, sources):
     leads = lead_times(**settings["lead_times_hours"])
     hours = optional_int(settings.get("accumulation_hours"))
     members = optional_int(settings.get("members"))
-    thresholds = tuple(settings.get("thresholds_mm", metrics.THRESHOLDS))
-    sizes = tuple(settings.get("fss_sizes_cells", metrics.FSS_SIZES))
+    options = ScoringOptions(
+        thresholds=tuple(settings.get("thresholds_mm", metrics.THRESHOLDS)),
+        sizes=tuple(settings.get("fss_sizes_cells", metrics.FSS_SIZES)),
+        samples=int(settings.get("bootstrap_samples", 500)),
+        confidence=float(settings.get("confidence", 0.9)),
+        baseline=settings.get("baseline_forecast") or settings["forecasts"][0],
+        common_cases=settings.get("common_cases", True),
+    )
     logger.info(
         "%d initialisations, %d lead times, grid %d x %d",
         len(init_times),
@@ -133,59 +138,122 @@ def run(settings, sources):
     rows, details = [], {}
     for lead in leads:
         lead_hours = int(lead / np.timedelta64(1, "h"))
-        valid = pd.DatetimeIndex(init_times) + pd.Timedelta(lead)
         # One lead time of every forecast in memory: (init_time, member, latitude, longitude) each.
         slices = {
             name: field.sel(lead_time=lead).transpose("init_time", "member", "latitude", "longitude").values
             for name, field in forecasts.items()
         }
-        available = {name: np.isfinite(values).all((1, 2, 3)) for name, values in slices.items()}
-        shared = np.logical_and.reduce(list(available.values()))
+        windows = {name: field.window_hours.sel(lead_time=lead).item() for name, field in forecasts.items()}
+        valid = pd.DatetimeIndex(init_times) + pd.Timedelta(lead)
         for reference_name in settings["references"]:
-            for name, field in forecasts.items():
-                cases = shared if settings.get("common_cases", True) else available[name]
-                window = field.window_hours.sel(lead_time=lead).item()
-                if np.isnan(window):
-                    continue
-                observed = references.windows(reference_name, valid, int(window)).values
-                predicted = slices[name]
-                if not references.gridded(reference_name):
-                    stations = references.stations[reference_name]
-                    predicted = predicted[..., stations.row.values, stations.col.values]
-                observed = np.where(cases.reshape(-1, *[1] * (observed.ndim - 1)), observed, np.nan)
-                predicted = np.nan_to_num(predicted)  # only for cases already masked out of the reference
-                scores = metrics.all_scores(
-                    predicted, observed, references.gridded(reference_name), cell_km, thresholds, sizes
-                )
-                if scores is None:
-                    continue
-                details[f"{name}|{reference_name}|{lead_hours}"] = scores
-                rows += flatten(scores, name, reference_name, lead_hours, int(window))
+            results = score_lead(slices, windows, valid, references, reference_name, options)
+            new_rows, new_details = summarise(results, reference_name, lead_hours, len(init_times), options)
+            rows += new_rows
+            details.update(new_details)
     table = pd.DataFrame(rows)
     output = Path(settings["output_dir"])
     output.mkdir(parents=True, exist_ok=True)
     table.to_csv(output / "scores.csv", index=False)
     (output / "scores.json").write_text(json.dumps(details))
     (output / "settings.json").write_text(json.dumps(settings, default=str, indent=1))
-    logger.info("wrote %d scores to %s", len(table), output)
+    logger.info("wrote %d scores to %s (baseline for differences: %s)", len(table), output, options.baseline)
     return table
 
 
-def flatten(scores, forecast, reference, lead_hours, window_hours):
-    """One row per numeric score, for the CSV table."""
-    rows = []
-    for group, values in scores.items():
-        for key, value in values.items():
-            if isinstance(value, (int, float)) or value is None:
-                rows.append(
-                    {
-                        "forecast": forecast,
-                        "reference": reference,
-                        "lead_time_hours": lead_hours,
-                        "window_hours": window_hours,
-                        "group": group,
-                        "score": key,
-                        "value": value,
-                    }
-                )
-    return rows
+@dataclass
+class ScoringOptions:
+    """Thresholds (mm), FSS window sizes (cells), bootstrap samples and confidence, and the forecast that
+    differences are taken against."""
+
+    thresholds: tuple
+    sizes: tuple
+    samples: int
+    confidence: float
+    baseline: str
+    common_cases: bool = True
+
+
+def score_lead(slices, windows, valid, references, reference_name, options):
+    """Per-case components of every forecast at one lead time against one reference.
+
+    Args:
+        slices (`dict(str, np.ndarray)`): each forecast at this lead time, `(init_time, member, latitude, longitude)`.
+        windows (`dict(str, float)`): each forecast's window length at this lead time, NaN if it has none.
+        valid (`pd.DatetimeIndex`): valid times, one per initialisation.
+        references (`References`): the loaded references.
+        reference_name (`str`): the reference to score against.
+        options (`ScoringOptions`): scoring settings.
+
+    Returns:
+        `dict`: per forecast, its components, number of members, window, and the scored arrays.
+    """
+    gridded = references.gridded(reference_name)
+    available = {name: np.isfinite(values).all((1, 2, 3)) for name, values in slices.items()}
+    shared = np.logical_and.reduce(list(available.values()))
+    results = {}
+    for name, predicted in slices.items():
+        if np.isnan(windows[name]):
+            continue
+        cases = shared if options.common_cases else available[name]
+        observed = references.windows(reference_name, valid, int(windows[name])).values
+        if not gridded:
+            stations = references.stations[reference_name]
+            predicted = predicted[..., stations.row.values, stations.col.values]
+        observed = np.where(cases.reshape(-1, *[1] * (observed.ndim - 1)), observed, np.nan)
+        if not np.isfinite(observed).any():
+            continue
+        predicted = np.nan_to_num(predicted)  # only for cases already masked out of the reference
+        sizes = options.sizes if gridded else ()
+        parts = components.case_components(predicted, observed, options.thresholds, sizes, gridded)
+        results[name] = {
+            "parts": parts,
+            "members": predicted.shape[1],
+            "window": int(windows[name]),
+            "predicted": predicted,
+            "observed": observed,
+            "sizes": sizes,
+        }
+    return results
+
+
+def summarise(results, reference_name, lead_hours, cases, options):
+    """Scores with bootstrap intervals, and differences to the baseline forecast, from `score_lead`'s results.
+
+    Every forecast is resampled with the same cases, so differences between forecasts are paired.
+
+    Returns:
+        `tuple(list(dict), dict)`: rows for `scores.csv`, and details (estimates, intensity, reliability tables).
+    """
+    weights = components.resampling_weights(cases, options.samples, seed=lead_hours)
+    draws = {
+        name: components.bootstrap(result["parts"], weights, options.thresholds, result["sizes"], result["members"])
+        for name, result in results.items()
+    }
+    rows, details = [], {}
+    for name, result in results.items():
+        key = {
+            "forecast": name,
+            "reference": reference_name,
+            "lead_time_hours": lead_hours,
+            "window_hours": result["window"],
+        }
+        intensity = metrics.intensity(result["predicted"], result["observed"])
+        details[f"{name}|{reference_name}|{lead_hours}"] = {
+            "scores": {score: values[0] for score, values in draws[name].items()},
+            "intensity": intensity,
+            "reliability": metrics.probability(result["predicted"], result["observed"], options.thresholds),
+        }
+        if "rank" in result["parts"]:
+            details[f"{name}|{reference_name}|{lead_hours}"]["rank_histogram"] = (
+                result["parts"]["rank"].sum(0).tolist()
+            )
+        for score, values in draws[name].items():
+            low, high = components.interval(values[1:], options.confidence)
+            row = {**key, "score": score, "value": values[0], "low": low, "high": high}
+            if options.baseline in draws and score in draws[options.baseline]:
+                difference = values - draws[options.baseline][score]
+                row["difference_to_baseline"] = difference[0]
+                row["difference_low"], row["difference_high"] = components.interval(difference[1:], options.confidence)
+            rows.append(row)
+        rows += [{**key, "score": score, "value": value} for score, value in intensity.items()]
+    return rows, details

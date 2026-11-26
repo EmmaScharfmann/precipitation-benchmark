@@ -1,25 +1,39 @@
-"""Scores precipitation forecasts against references, for every lead time, and draws the lead-time figures.
+"""Scores precipitation forecasts against references, for every lead time, and draws the figures.
 
-uv run python scripts/evaluate.py --config configs/smoke.yaml
+uv run python scripts/evaluate.py --config configs/france_month.yaml
 uv run python scripts/evaluate.py --config configs/france.yaml --start 2025-10-01 --end 2025-10-31
 """
 
+import json
 import logging
 from pathlib import Path
 
 from precipitation_benchmark.config import evaluation_parser, parse_args_with_config, read_config
 from precipitation_benchmark.evaluation.benchmark import run
-from precipitation_benchmark.visualization.plots import lead_time_figure
+from precipitation_benchmark.visualization import plots
 
 
 def main():
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
     _, settings = parse_args_with_config(evaluation_parser(__doc__))
-    table = run(settings, read_config(settings["sources"]))
+    sources = read_config(settings["sources"])
+    table = run(settings, sources)
+    output = Path(settings["output_dir"])
+    details = json.loads((output / "scores.json").read_text())
+    single = [name for name in settings["forecasts"] if "member_dim" not in sources["forecasts"][name]]
+    cell_km = 111.2 * settings["grid_degrees"]
     for reference in settings["references"]:
-        if (table.reference == reference).any():
-            path = Path(settings["output_dir"]) / f"lead_times_{reference}.png"
-            lead_time_figure(table, reference).savefig(path, dpi=130)
+        if not (table.reference == reference).any():
+            continue
+        figures = {
+            "lead_times": plots.lead_time_figure(table, reference, single_forecasts=single),
+            "rank_histograms": plots.rank_histogram_figure(details, reference, 72),
+            "reliability": plots.reliability_figure(details, reference, 72),
+        }
+        if table[table.reference == reference].score.str.startswith("fss_").any():
+            figures["fss_scale"] = plots.fss_scale_figure(table, reference, cell_km=cell_km)
+        for name, figure in figures.items():
+            figure.savefig(output / f"{name}_{reference}.png", dpi=130)
 
 
 if __name__ == "__main__":

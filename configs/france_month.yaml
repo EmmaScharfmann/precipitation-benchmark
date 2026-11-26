@@ -1,0 +1,5 @@
+# One month over France, to try settings and new scores quickly.
+#   python scripts/evaluate.py --config configs/france_month.yaml
+extends: france.yaml
+period: {start: "2025-10-01", end: "2025-10-31"}
+output_dir: outputs/france_month

@@ -18,6 +18,9 @@ references: [pardig, meteo_france_gauges]
 members: 10  # first members of each ensemble; 'all' keeps every member
 common_cases: true  # score every forecast on the same initialisations
 thresholds_mm: [0.1, 1, 5, 10]
-fss_sizes_cells: [1, 3, 5, 9, 17]
+fss_sizes_cells: [1, 3, 5, 7, 9, 11, 13, 15, 17, 19, 21]  # odd window sizes, 28 to 580 km at 0.25°
+bootstrap_samples: 500  # resamples of the initialisations for confidence intervals
+confidence: 0.9  # central interval reported as low and high
+baseline_forecast: ifs_ens  # differences to this forecast get their own intervals
 cache_dir: data
 output_dir: outputs/france

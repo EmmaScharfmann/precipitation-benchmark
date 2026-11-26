@@ -17,7 +17,7 @@ from scipy.ndimage import uniform_filter
 
 
 THRESHOLDS = (0.1, 1.0, 5.0, 10.0)  # mm per accumulation window
-FSS_SIZES = (1, 3, 5, 9, 17)  # cells of the evaluation grid
+FSS_SIZES = tuple(range(1, 22, 2))  # odd window sizes in cells of the evaluation grid
 QUANTILES = (0.9, 0.99, 0.999)
 
 
