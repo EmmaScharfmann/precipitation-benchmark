@@ -155,9 +155,9 @@ def load_forecasts(
     for init_time in init_times:
         path = folder / f"{init_time:%Y%m%dT%H}.nc"
         if path.exists():
-            # Opened lazily: the benchmark reads one lead time at a time, so a large region or many members never
-            # has to fit in memory at once.
-            frames.append(xr.open_dataarray(path, chunks={}).expand_dims(init_time=[init_time]))
+            # Opened lazily, one block per lead time: the benchmark reads one lead time at a time, so only that part
+            # of each file is read, and a large region or many members never has to fit in memory at once.
+            frames.append(xr.open_dataarray(path, chunks={"lead_time": 1}).expand_dims(init_time=[init_time]))
     if not frames:
         raise ValueError(f"{name}: no forecast found for the requested initialisations")
     # Window lengths depend on the lead time only. Initialisations can hold different lead times (a forecast cut

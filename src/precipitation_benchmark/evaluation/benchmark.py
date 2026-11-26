@@ -3,6 +3,7 @@
 import json
 import logging
 import multiprocessing
+import time
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
@@ -158,7 +159,8 @@ def run(settings, sources):
     workers = int(settings.get("workers", 8))
     # Fresh processes ("spawn"): forking a process that already runs download threads can deadlock.
     pool = ProcessPoolExecutor(workers, mp_context=multiprocessing.get_context("spawn")) if workers > 1 else None
-    for lead in leads:
+    started = time.monotonic()
+    for number, lead in enumerate(leads, 1):
         lead_hours = int(lead / np.timedelta64(1, "h"))
         # One lead time of every forecast in memory: (init_time, member, latitude, longitude) each.
         slices = {
@@ -173,6 +175,15 @@ def run(settings, sources):
             new_rows, new_details = summarise(results, evaluated, reference_name, lead_hours, options)
             rows += new_rows
             details.update(new_details)
+        elapsed = time.monotonic() - started
+        logger.info(
+            "scored lead time %d h (%d/%d), %.0f s so far, about %.0f s left",
+            lead_hours,
+            number,
+            len(leads),
+            elapsed,
+            elapsed / number * (len(leads) - number),
+        )
     if pool is not None:
         pool.shutdown()
     table = pd.DataFrame(rows)

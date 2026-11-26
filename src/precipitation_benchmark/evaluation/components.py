@@ -9,10 +9,13 @@ the difference between two forecasts gets an interval too.
 import numpy as np
 
 
-def integral_image(values):
-    """Cumulative sums over the last two axes, padded with a leading zero row and column."""
+def integral_image(values, dtype="float64"):
+    """Cumulative sums over the last two axes, padded with a leading zero row and column.
+
+    Counts of a few hundred thousand cells or fewer are exact in float32, which halves the cost for large grids.
+    """
     height, width = values.shape[-2:]
-    integral = np.zeros((*values.shape[:-2], height + 1, width + 1))
+    integral = np.zeros((*values.shape[:-2], height + 1, width + 1), dtype=dtype)
     integral[..., 1:, 1:] = values.cumsum(-2).cumsum(-1)
     return integral
 
@@ -141,14 +144,15 @@ def fss_components(forecast, observed, valid, thresholds, sizes):
     Cumulative sums are computed once per threshold, so each window size costs only a lookup. Observed fractions and
     cell counts do not depend on the member, so they are computed once per case.
     """
-    count_integral = integral_image(valid.astype(float))
+    exact = "float32" if valid[0].size < 2**24 else "float64"  # window counts stay exact in float32 below 16 million
+    count_integral = integral_image(valid.astype(exact), exact)
     counts = {size: window_sums(count_integral, size) for size in sizes}
     keep = np.broadcast_to(valid[:, None], forecast.shape)
     numerator = np.zeros((forecast.shape[0], len(thresholds), len(sizes)))
     denominator = np.zeros_like(numerator)
     for i, threshold in enumerate(thresholds):
-        predicted = integral_image(((forecast >= threshold) & keep).astype(float))
-        happened = integral_image(((observed >= threshold) & valid).astype(float))
+        predicted = integral_image(((forecast >= threshold) & keep).astype(exact), exact)
+        happened = integral_image(((observed >= threshold) & valid).astype(exact), exact)
         for j, size in enumerate(sizes):
             with np.errstate(invalid="ignore", divide="ignore"):
                 b = np.where(counts[size] > 0, window_sums(happened, size) / counts[size], 0.0)[:, None]

@@ -4,3 +4,4 @@ extends: france.yaml
 region: conus
 references: [pardig, imerg, mrms]
 output_dir: outputs/conus
+fss_sizes_cells: [1, 3, 5, 9, 17]  # 9 times more cells than France: fewer window sizes keep scoring fast
