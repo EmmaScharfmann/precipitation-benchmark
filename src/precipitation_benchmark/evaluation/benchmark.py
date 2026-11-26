@@ -134,16 +134,21 @@ def run(settings, sources):
     for lead in leads:
         lead_hours = int(lead / np.timedelta64(1, "h"))
         valid = pd.DatetimeIndex(init_times) + pd.Timedelta(lead)
+        # One lead time of every forecast in memory: (init_time, member, latitude, longitude) each.
+        slices = {
+            name: field.sel(lead_time=lead).transpose("init_time", "member", "latitude", "longitude").values
+            for name, field in forecasts.items()
+        }
+        available = {name: np.isfinite(values).all((1, 2, 3)) for name, values in slices.items()}
+        shared = np.logical_and.reduce(list(available.values()))
         for reference_name in settings["references"]:
-            available = {name: available_cases(field, lead) for name, field in forecasts.items()}
-            shared = np.logical_and.reduce(list(available.values()))
             for name, field in forecasts.items():
                 cases = shared if settings.get("common_cases", True) else available[name]
                 window = field.window_hours.sel(lead_time=lead).item()
                 if np.isnan(window):
                     continue
                 observed = references.windows(reference_name, valid, int(window)).values
-                predicted = field.sel(lead_time=lead).transpose("init_time", "member", "latitude", "longitude").values
+                predicted = slices[name]
                 if not references.gridded(reference_name):
                     stations = references.stations[reference_name]
                     predicted = predicted[..., stations.row.values, stations.col.values]
@@ -164,11 +169,6 @@ def run(settings, sources):
     (output / "settings.json").write_text(json.dumps(settings, default=str, indent=1))
     logger.info("wrote %d scores to %s", len(table), output)
     return table
-
-
-def available_cases(field, lead):
-    """Initialisations for which a forecast has a complete field at one lead time."""
-    return np.isfinite(field.sel(lead_time=lead)).all(("member", "latitude", "longitude")).values
 
 
 def flatten(scores, forecast, reference, lead_hours, window_hours):

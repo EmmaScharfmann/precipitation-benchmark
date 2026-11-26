@@ -84,8 +84,9 @@ def load_forecasts(name, source, init_times, lead_times, box, target_lat, target
         members (`int`, *optional*): keep only the first `members` members.
 
     Returns:
-        `xr.DataArray` of shape `(init_time, lead_time, member, latitude, longitude)`, in mm per window. Missing
-        initialisations are filled with NaN, so every source has the same initialisations.
+        `xr.DataArray` of shape `(init_time, lead_time, member, latitude, longitude)`, in mm per window, backed by
+        the cached files and read on demand. Missing initialisations are filled with NaN, so every source has the
+        same initialisations.
     """
     # The folder names everything the cached files depend on, so regions, windows and member counts never mix.
     window = f"{hours}h" if hours else "native"
@@ -119,7 +120,9 @@ def load_forecasts(name, source, init_times, lead_times, box, target_lat, target
             windows = windows.sel(lead_time=[lead for lead in lead_times if lead in windows.lead_time.values])
             portable(windows).to_netcdf(path)
             logger.info("%s: cached %s", name, init_time)
-        frames.append(xr.open_dataarray(path).load().expand_dims(init_time=[init_time]))
+        # Opened lazily: the benchmark reads one lead time at a time, so a large region or many members never
+        # has to fit in memory at once.
+        frames.append(xr.open_dataarray(path, chunks={}).expand_dims(init_time=[init_time]))
     if not frames:
         raise ValueError(f"{name}: no forecast found for the requested initialisations")
     # Window lengths depend on the lead time only. Initialisations can hold different lead times (a forecast cut
@@ -127,7 +130,7 @@ def load_forecasts(name, source, init_times, lead_times, box, target_lat, target
     windows = {}
     for frame in frames:
         for lead, hours in zip(frame.lead_time.values, frame.window_hours.values):
-            windows.setdefault(lead, hours)
+            windows.setdefault(lead, float(hours))
     frames = [frame.drop_vars("window_hours") for frame in frames]
     stacked = xr.concat(frames, dim="init_time", join="outer")
     stacked = stacked.reindex(init_time=pd.DatetimeIndex(init_times), lead_time=lead_times)
@@ -148,10 +151,10 @@ def step_start(available, depths):
 
 
 def portable(field):
-    """Keeps dimension coordinates and `window_hours`, without attributes, so the field can be saved to netCDF."""
+    """Keeps dimension coordinates and `window_hours`, without attributes, in float32, ready to save to netCDF."""
     keep = set(field.dims) | {"window_hours"}
     field = field.drop_vars([name for name in field.coords if name not in keep])
     for name in field.coords:
         field[name].attrs = {}
     field.attrs = {key: value for key, value in field.attrs.items() if isinstance(value, (str, int, float))}
-    return field
+    return field.astype("float32")
