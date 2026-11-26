@@ -2,6 +2,8 @@
 
 import json
 import logging
+import multiprocessing
+from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -153,6 +155,9 @@ def run(settings, sources):
         references.prepare(name, needed)
 
     rows, details = [], {}
+    workers = int(settings.get("workers", 8))
+    # Fresh processes ("spawn"): forking a process that already runs download threads can deadlock.
+    pool = ProcessPoolExecutor(workers, mp_context=multiprocessing.get_context("spawn")) if workers > 1 else None
     for lead in leads:
         lead_hours = int(lead / np.timedelta64(1, "h"))
         # One lead time of every forecast in memory: (init_time, member, latitude, longitude) each.
@@ -164,9 +169,12 @@ def run(settings, sources):
         valid = pd.DatetimeIndex(init_times) + pd.Timedelta(lead)
         for reference_name in settings["references"]:
             results = score_lead(slices, windows, valid, references, reference_name, options)
-            new_rows, new_details = summarise(results, reference_name, lead_hours, len(init_times), options)
+            evaluated = score_all(results, lead_hours, options, pool)
+            new_rows, new_details = summarise(results, evaluated, reference_name, lead_hours, options)
             rows += new_rows
             details.update(new_details)
+    if pool is not None:
+        pool.shutdown()
     table = pd.DataFrame(rows)
     output = Path(settings["output_dir"])
     output.mkdir(parents=True, exist_ok=True)
@@ -191,7 +199,7 @@ class ScoringOptions:
 
 
 def score_lead(slices, windows, valid, references, reference_name, options):
-    """Per-case components of every forecast at one lead time against one reference.
+    """What every forecast is scored on at one lead time against one reference.
 
     Args:
         slices (`dict(str, np.ndarray)`): each forecast at this lead time, `(init_time, member, latitude, longitude)`.
@@ -202,7 +210,7 @@ def score_lead(slices, windows, valid, references, reference_name, options):
         options (`ScoringOptions`): scoring settings.
 
     Returns:
-        `dict`: per forecast, its components, number of members, window, and the scored arrays.
+        `dict`: per forecast, the forecast and observed arrays to score, the window length and whether it is gridded.
     """
     gridded = references.gridded(reference_name)
     available = {name: np.isfinite(values).all((1, 2, 3)) for name, values in slices.items()}
@@ -220,57 +228,87 @@ def score_lead(slices, windows, valid, references, reference_name, options):
         if not np.isfinite(observed).any():
             continue
         predicted = np.nan_to_num(predicted)  # only for cases already masked out of the reference
-        sizes = options.sizes if gridded else ()
-        parts = components.case_components(predicted, observed, options.thresholds, sizes, gridded)
         results[name] = {
-            "parts": parts,
-            "members": predicted.shape[1],
-            "window": int(windows[name]),
             "predicted": predicted,
             "observed": observed,
-            "sizes": sizes,
+            "window": int(windows[name]),
+            "gridded": gridded,
         }
     return results
 
 
-def summarise(results, reference_name, lead_hours, cases, options):
-    """Scores with bootstrap intervals, and differences to the baseline forecast, from `score_lead`'s results.
+def score_all(results, lead_hours, options, pool=None):
+    """Evaluates every forecast of `score_lead`'s results, in parallel processes when a pool is given."""
+    arguments = {
+        name: (r["predicted"], r["observed"], r["gridded"], lead_hours, options) for name, r in results.items()
+    }
+    if pool is None:
+        return {name: evaluate(*args) for name, args in arguments.items()}
+    futures = {name: pool.submit(evaluate, *args) for name, args in arguments.items()}
+    return {name: future.result() for name, future in futures.items()}
 
-    Every forecast is resampled with the same cases, so differences between forecasts are paired.
+
+def evaluate(predicted, observed, gridded, lead_hours, options):
+    """Scores of one forecast at one lead time against one reference, with bootstrap samples.
+
+    Runs in a worker process. The resampled cases depend only on the lead time, so every forecast scored at the same
+    lead time uses the same samples, and differences between forecasts stay paired.
 
     Returns:
-        `tuple(list(dict), dict)`: rows for `scores.csv`, and details (estimates, intensity, reliability tables).
+        `dict`: `draws` (per score, the estimate followed by the bootstrap samples), `intensity`, `reliability`, and
+        `rank_histogram` for ensembles.
     """
-    weights = components.resampling_weights(cases, options.samples, seed=lead_hours)
-    draws = {
-        name: components.bootstrap(result["parts"], weights, options.thresholds, result["sizes"], result["members"])
-        for name, result in results.items()
+    sizes = options.sizes if gridded else ()
+    parts = components.case_components(predicted, observed, options.thresholds, sizes, gridded)
+    weights = components.resampling_weights(len(predicted), options.samples, seed=lead_hours)
+    result = {
+        "draws": components.bootstrap(parts, weights, options.thresholds, sizes, predicted.shape[1]),
+        "intensity": metrics.intensity(predicted, observed),
+        "reliability": metrics.probability(predicted, observed, options.thresholds),
     }
+    if "rank" in parts:
+        result["rank_histogram"] = parts["rank"].sum(0).tolist()
+    return result
+
+
+def summarise(results, evaluated, reference_name, lead_hours, options):
+    """Rows for `scores.csv` and details for `scores.json`, with differences to the baseline forecast.
+
+    Args:
+        results (`dict`): from `score_lead`, per forecast.
+        evaluated (`dict`): from `evaluate`, per forecast.
+        reference_name (`str`): the reference scored against.
+        lead_hours (`int`): the lead time in hours.
+        options (`ScoringOptions`): scoring settings.
+
+    Returns:
+        `tuple(list(dict), dict)`: rows, and details (estimates, intensity, reliability, rank histograms).
+    """
     rows, details = [], {}
     for name, result in results.items():
+        draws = evaluated[name]["draws"]
         key = {
             "forecast": name,
             "reference": reference_name,
             "lead_time_hours": lead_hours,
             "window_hours": result["window"],
         }
-        intensity = metrics.intensity(result["predicted"], result["observed"])
         details[f"{name}|{reference_name}|{lead_hours}"] = {
-            "scores": {score: values[0] for score, values in draws[name].items()},
-            "intensity": intensity,
-            "reliability": metrics.probability(result["predicted"], result["observed"], options.thresholds),
+            "scores": {score: values[0] for score, values in draws.items()},
+            **{
+                part: evaluated[name][part]
+                for part in ("intensity", "reliability", "rank_histogram")
+                if part in evaluated[name]
+            },
         }
-        if "rank" in result["parts"]:
-            details[f"{name}|{reference_name}|{lead_hours}"]["rank_histogram"] = (
-                result["parts"]["rank"].sum(0).tolist()
-            )
-        for score, values in draws[name].items():
+        for score, values in draws.items():
             low, high = components.interval(values[1:], options.confidence)
             row = {**key, "score": score, "value": values[0], "low": low, "high": high}
-            if options.baseline in draws and score in draws[options.baseline]:
-                difference = values - draws[options.baseline][score]
+            baseline = evaluated.get(options.baseline, {}).get("draws", {})
+            if score in baseline:
+                difference = values - baseline[score]
                 row["difference_to_baseline"] = difference[0]
                 row["difference_low"], row["difference_high"] = components.interval(difference[1:], options.confidence)
             rows.append(row)
-        rows += [{**key, "score": score, "value": value} for score, value in intensity.items()]
+        rows += [{**key, "score": score, "value": value} for score, value in evaluated[name]["intensity"].items()]
     return rows, details

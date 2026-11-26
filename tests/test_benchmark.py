@@ -79,7 +79,7 @@ def test_benchmark_scores_every_forecast_and_lead_time(tmp_path, monkeypatch):
     assert (tmp_path / "out" / "scores.csv").exists()
     cached = sorted((tmp_path / "cache" / "forecasts").glob("*/ensemble/12h_allmembers/*.nc"))
     assert len(cached) == 3
-    again = benchmark.run(settings, sources)  # read back from the cache
+    again = benchmark.run({**settings, "workers": 1}, sources)  # from the cache, scored in a single process
     assert np.allclose(again.value.astype(float).fillna(-1), table.value.astype(float).fillna(-1))
     assert table.difference_to_baseline[table.forecast == "ensemble"].fillna(0).eq(0).all()  # the baseline
 

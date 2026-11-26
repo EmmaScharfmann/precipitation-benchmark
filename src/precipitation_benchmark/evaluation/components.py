@@ -9,18 +9,17 @@ the difference between two forecasts gets an interval too.
 import numpy as np
 
 
-def box_sums(values, size):
-    """Sums of `values` over `size` x `size` windows centred on each cell of the last two axes, clipped at the edges.
-
-    Computed from cumulative sums, so the cost does not depend on `size`.
-
-    Args:
-        values (`np.ndarray` of shape `(..., height, width)`): values to sum.
-        size (`int`): odd window size in cells.
-    """
+def integral_image(values):
+    """Cumulative sums over the last two axes, padded with a leading zero row and column."""
     height, width = values.shape[-2:]
     integral = np.zeros((*values.shape[:-2], height + 1, width + 1))
     integral[..., 1:, 1:] = values.cumsum(-2).cumsum(-1)
+    return integral
+
+
+def window_sums(integral, size):
+    """Sums over `size` x `size` windows centred on each cell, clipped at the edges, from an `integral_image`."""
+    height, width = integral.shape[-2] - 1, integral.shape[-1] - 1
     radius = size // 2
     top = np.clip(np.arange(height) - radius, 0, height)[:, None]
     bottom = np.clip(np.arange(height) + radius + 1, 0, height)[:, None]
@@ -32,6 +31,16 @@ def box_sums(values, size):
         - integral[..., bottom, left]
         + integral[..., top, left]
     )
+
+
+def box_sums(values, size):
+    """Sums of `values` over `size` x `size` windows centred on each cell of the last two axes, clipped at the edges.
+
+    Args:
+        values (`np.ndarray` of shape `(..., height, width)`): values to sum.
+        size (`int`): odd window size in cells.
+    """
+    return window_sums(integral_image(values), size)
 
 
 def pointwise_crps(forecast, reference):
@@ -127,19 +136,23 @@ def case_components(forecast, reference, thresholds, sizes=(), gridded=True, see
 
 
 def fss_components(forecast, observed, valid, thresholds, sizes):
-    """Numerator and denominator of the FSS per case, threshold and window size, over observed cells only."""
-    valid_members = np.broadcast_to(valid[:, None], forecast.shape).astype(float)
+    """Numerator and denominator of the FSS per case, threshold and window size, over observed cells only.
+
+    Cumulative sums are computed once per threshold, so each window size costs only a lookup. Observed fractions and
+    cell counts do not depend on the member, so they are computed once per case.
+    """
+    count_integral = integral_image(valid.astype(float))
+    counts = {size: window_sums(count_integral, size) for size in sizes}
+    keep = np.broadcast_to(valid[:, None], forecast.shape)
     numerator = np.zeros((forecast.shape[0], len(thresholds), len(sizes)))
     denominator = np.zeros_like(numerator)
     for i, threshold in enumerate(thresholds):
-        predicted = (forecast >= threshold) * valid_members
-        happened = np.broadcast_to(((observed >= threshold) & valid)[:, None], forecast.shape).astype(float)
+        predicted = integral_image(((forecast >= threshold) & keep).astype(float))
+        happened = integral_image(((observed >= threshold) & valid).astype(float))
         for j, size in enumerate(sizes):
-            count = box_sums(valid_members, size)
             with np.errstate(invalid="ignore", divide="ignore"):
-                a = np.where(count > 0, box_sums(predicted, size) / count, 0.0)
-                b = np.where(count > 0, box_sums(happened, size) / count, 0.0)
-            keep = valid_members > 0
+                b = np.where(counts[size] > 0, window_sums(happened, size) / counts[size], 0.0)[:, None]
+                a = np.where(counts[size][:, None] > 0, window_sums(predicted, size) / counts[size][:, None], 0.0)
             numerator[:, i, j] = np.where(keep, (a - b) ** 2, 0.0).sum((1, 2, 3))
             denominator[:, i, j] = np.where(keep, a**2 + b**2, 0.0).sum((1, 2, 3))
     return {"fss_numerator": numerator, "fss_denominator": denominator}
