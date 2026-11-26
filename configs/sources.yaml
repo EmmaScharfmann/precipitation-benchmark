@@ -50,7 +50,8 @@ forecasts:
 references:
   pardig:
     type: pardig
-    url: gs://pardig_1/NRT/zarr/2016_to_2025/predictions.zarr  # 2016 to 2025; set the live store for later dates
+    url: gs://pardig_1/NRT/zarr/2016_to_2025/predictions.zarr  # archive, 2016 to 2025
+    steps_url: gs://pardig_1/NRT/zarr/2026_to_present/{time:%Y%m%dT%H%M%S}/predictions.zarr  # 2026 on, one store per step
     variable: precipitation
     samples_per_hour: 4
     to_mm_per_hour: 1000.0  # rates in m/h

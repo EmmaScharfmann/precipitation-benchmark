@@ -59,8 +59,34 @@ def sub_hourly_depths(rate, hours, samples_per_hour, units_per_hour_in_mm):
     return xr.concat(frames, dim=pd.Index(pd.DatetimeIndex(hours), name="time"))
 
 
+def read_time_steps(reference, stamps, box):
+    """Reads a reference stored as one Zarr store per time step (PARDIG after its archive), at the given times.
+
+    `steps_url` is a template with a `{time}` field, e.g. `gs://bucket/{time:%Y%m%dT%H%M%S}/predictions.zarr`.
+    Missing time steps are left out, so the hours they belong to come out missing.
+
+    Returns:
+        `xr.DataArray` with a `time` dimension, cropped to the box.
+
+    Raises:
+        `ValueError`: when none of the time steps exists.
+    """
+    frames = []
+    for stamp in stamps:
+        try:
+            dataset = open_store(reference["steps_url"].format(time=stamp))
+        except Exception:  # a time step that was never published
+            continue
+        field = select_box(dataset[reference["variable"]].drop_vars("time", errors="ignore"), box, margin=0.5)
+        frames.append(field.load().expand_dims(time=[stamp]))
+    if not frames:
+        raise ValueError("no sample in these hours")
+    return xr.concat(frames, dim="time")
+
+
 def read_reference_day(reference, day, box, target_lat, target_lon):
-    """Reads the 24 hours ending on `day` + 1 h ... `day` + 24 h of PARDIG, on the target grid.
+    """Reads the 24 hours ending on `day` + 1 h ... `day` + 24 h of PARDIG, on the target grid, from its archive or,
+    after it, from its per-step stores.
 
     Args:
         reference (`dict`): the reference's entry in `configs/sources.yaml`.
@@ -79,6 +105,9 @@ def read_reference_day(reference, day, box, target_lat, target_lon):
         samples = reference["samples_per_hour"]
         first = hours[0] - pd.Timedelta(hours=1) + pd.Timedelta(hours=1) / samples
         rate = rate.sel(time=slice(first, hours[-1])).load()
+        if rate.sizes["time"] == 0 and "steps_url" in reference:
+            stamps = pd.date_range(first, hours[-1], freq=pd.Timedelta(hours=1) / samples)
+            rate = read_time_steps(reference, stamps, box)
         hourly = sub_hourly_depths(rate, hours, samples, reference["to_mm_per_hour"])
     else:
         raise ValueError(f"unknown gridded reference type {reference['type']!r}")

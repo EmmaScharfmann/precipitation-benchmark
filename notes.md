@@ -9,7 +9,9 @@
   6 h, with small negative artefacts that are set to zero.
 - WeatherNext 3 publishes the mean and quantiles (p10 to p90), not members, so it is scored as the mean only.
 - PARDIG's public archive (`gs://pardig_1/NRT/zarr/2016_to_2025/`) holds 15-minute rates in m/h from 2016-01-01
-  07:45 to 2025-12-31; later dates need the live store.
+  07:45 to 2025-12-31. From 2026, PARDIG is published as one Zarr store per 15-minute step
+  (`gs://pardig_1/NRT/zarr/2026_to_present/<YYYYMMDDTHHMMSS>/predictions.zarr`, global, 0.1°, latitudes ascending);
+  the reader falls back on them when the archive has no data for a day.
 - MRMS on dynamical.org: hourly rates from 2014-11, pass 1, pass 2 and radar-only variants.
 - IMERG (Late Run, V07) is half-hourly and labelled by the start of each half hour: its archive starts at 1998-01-01
   00:00, and on 2025-10-21 over France its hourly fields correlate with PARDIG at 0.79 with a 30-minute offset, 0.73

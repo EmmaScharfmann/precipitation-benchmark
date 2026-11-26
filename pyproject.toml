@@ -17,6 +17,7 @@ dependencies = [
     "icechunk",
     "obstore",
     "h5py",
+    "netcdf4",
     "pyproj",
 ]
 

@@ -203,3 +203,44 @@ def test_catalog_analyses_read_in_storage_blocks_match_hour_by_hour(tmp_path, mo
     assert np.isnan(blocks[:, 0, 0]).all() and np.isfinite(blocks[:, -1, -1]).all()
     late = references.read_catalog_hours(reference, pd.DatetimeIndex(["2025-10-02T12:00"]), box, latitudes, longitudes)
     assert np.isnan(late).all()  # after the end of the data
+
+
+def test_reference_falls_back_on_per_step_stores_after_its_archive(monkeypatch):
+    from precipitation_benchmark.data import references
+
+    latitude, longitude = np.arange(44.0, 47.01, 0.1), np.arange(1.0, 4.01, 0.1)
+    archive = xr.Dataset(
+        {"precipitation": (("time", "latitude", "longitude"), np.zeros((1, len(latitude), len(longitude))))},
+        coords={"time": [pd.Timestamp("2025-12-31T23:45")], "latitude": latitude, "longitude": longitude},
+    )
+    steps = {}
+    for stamp in pd.date_range("2026-01-01T00:15", "2026-01-02T00:00", freq="15min"):
+        if stamp != pd.Timestamp("2026-01-01T05:30"):  # one step never published
+            field = np.full((len(latitude), len(longitude)), 0.002)
+            steps[f"step/{stamp:%Y%m%dT%H%M%S}"] = xr.Dataset(
+                {"precipitation": (("latitude", "longitude"), field)},
+                coords={"time": stamp, "latitude": latitude, "longitude": longitude},
+            )
+
+    def open_store(url):
+        if url == "archive":
+            return archive
+        if url not in steps:
+            raise FileNotFoundError(url)
+        return steps[url]
+
+    monkeypatch.setattr(references, "open_store", open_store)
+    reference = {
+        "type": "pardig",
+        "url": "archive",
+        "steps_url": "step/{time:%Y%m%dT%H%M%S}",
+        "variable": "precipitation",
+        "samples_per_hour": 4,
+        "to_mm_per_hour": 1000.0,
+    }
+    box = {"south": 45.0, "north": 46.0, "west": 2.0, "east": 3.0}
+    latitudes, longitudes = benchmark.target_grid(box, 0.25)
+    day = references.read_reference_day(reference, pd.Timestamp("2026-01-01"), box, latitudes, longitudes)
+    assert np.allclose(day.sel(time="2026-01-01T05:00"), 2.0)
+    assert np.isnan(day.sel(time="2026-01-01T06:00")).all()  # the hour with the missing step
+    assert np.isfinite(day.sel(time="2026-01-01T07:00")).all()
