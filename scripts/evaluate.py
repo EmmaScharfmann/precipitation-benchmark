@@ -37,7 +37,9 @@ def main():
     references = [name for name in settings["references"] if (table.reference == name).any()]
     baseline = settings.get("baseline_forecast") or settings["forecasts"][0]
     summary = {
-        "scorecard": plots.scorecard_figure(table, references, baseline),
+        "scorecard": plots.scorecard_figure(
+            table, [f for f in settings["forecasts"] if f != baseline], references, baseline
+        ),
         "performance_diagram": plots.performance_diagram(table, references),
         "rain_characteristics": plots.rain_characteristics_figure(table, references),
     }

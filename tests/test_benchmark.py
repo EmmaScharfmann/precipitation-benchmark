@@ -87,7 +87,7 @@ def test_benchmark_scores_every_forecast_and_lead_time(tmp_path, monkeypatch):
     matplotlib.use("Agg")
     from precipitation_benchmark.visualization import plots
 
-    plots.scorecard_figure(table, ["reference"], "ensemble", lead_days=(1, 2))
+    plots.scorecard_figure(table, ["single"], ["reference"], "ensemble", lead_days=(1, 2))
     plots.performance_diagram(table, ["reference"], lead_time_hours=24)
     plots.rain_characteristics_figure(table, ["reference"], lead_days=(1, 2))
     plots.lead_time_figure(table, "reference", single_forecasts=["single"])

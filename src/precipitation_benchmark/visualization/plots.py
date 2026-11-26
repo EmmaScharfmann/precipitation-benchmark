@@ -115,87 +115,122 @@ def reliability_figure(details, reference, lead_time_hours, threshold="1mm"):
 
 
 LOWER_IS_BETTER = ("crps", "rmse", "mae", "brier")
+# Scores on a bounded 0-1 skill scale are compared in absolute terms: relative changes explode near zero.
+ABSOLUTE = ("ets", "sedi", "roc_area", "fss", "csi")
 SCORECARD_SCORES = (
     ("ensemble_crps_mm", "CRPS"),
-    ("rmse_mm", "RMSE"),
+    ("rmse_mm", "RMSE of the mean"),
     ("brier_1mm", "Brier ≥1 mm"),
     ("brier_10mm", "Brier ≥10 mm"),
     ("ets_1mm", "ETS ≥1 mm"),
     ("sedi_10mm", "SEDI ≥10 mm"),
     ("roc_area_1mm", "ROC area ≥1 mm"),
-    ("fss_1mm_5cells", "FSS ≥1 mm, 5 cells"),
+    ("fss_1mm_5cells", "FSS ≥1 mm (~140 km)"),
 )
 
 
-def improvement(score, value, baseline_value, low, high):
-    """Relative improvement over the baseline in percent (positive is better), and whether its interval excludes 0."""
+def improvement(score, difference, baseline_value, low, high):
+    """Improvement over the baseline (positive is better) and whether the paired interval excludes zero.
+
+    Errors (CRPS, RMSE, Brier) are compared in percent of the baseline; bounded skill scores (ETS, SEDI, ROC area,
+    FSS) as absolute differences.
+
+    Returns:
+        `tuple(float, bool, str)`: the improvement, its significance, and its text label.
+    """
+    significant = bool(low > 0 or high < 0)
+    lower_is_better = score.startswith(LOWER_IS_BETTER) or "_crps" in score
+    sign = -1 if lower_is_better else 1
+    if score.startswith(ABSOLUTE):
+        value = sign * difference
+        return value, significant, f"{value:+.2f}"
     if not np.isfinite(baseline_value) or baseline_value == 0:
-        return np.nan, False
-    sign = -1 if score.startswith(LOWER_IS_BETTER) or "_crps" in score else 1
-    return sign * value / abs(baseline_value) * 100, bool(low > 0 or high < 0)
+        return np.nan, False, ""
+    value = sign * difference / abs(baseline_value) * 100
+    return value, significant, f"{value:+.0f}%"
 
 
-def scorecard_figure(table, references, baseline, scores=SCORECARD_SCORES, lead_days=(1, 2, 3, 5, 7, 10)):
-    """Relative improvement of every forecast over the baseline, per score and lead time, one panel per reference.
+def scorecard_cells(rows, forecast, baseline, scores, lead_days):
+    """Colours and labels of one scorecard map: white without data, grey when not significant, green or red."""
+    from matplotlib.colors import to_rgb
 
-    Green is better than the baseline, red worse; cells whose paired confidence interval includes zero are faded and
-    unlabelled, so only significant differences stand out.
+    green, red = np.array(to_rgb("#1a9850")), np.array(to_rgb("#d73027"))
+    colours, labels = np.ones((len(scores), len(lead_days), 3)), {}
+    for i, (score, _) in enumerate(scores):
+        for j, day in enumerate(lead_days):
+            pick = rows[(rows.score == score) & (rows.lead_time_hours == day * 24)].set_index("forecast")
+            if forecast not in pick.index or baseline not in pick.index:
+                continue
+            entry = pick.loc[forecast]
+            if pd.isna(entry.get("difference_to_baseline")):
+                continue
+            value, significant, label = improvement(
+                score,
+                entry.difference_to_baseline,
+                pick.loc[baseline].value,
+                entry.difference_low,
+                entry.difference_high,
+            )
+            if not np.isfinite(value):
+                continue
+            if not significant:
+                colours[i, j] = 0.86
+                continue
+            strength = min(abs(value) / (0.1 if score.startswith(ABSOLUTE) else 20), 1.0)
+            colours[i, j] = 1 - strength * (1 - (green if value > 0 else red))
+            labels[i, j] = label
+    return colours, labels
+
+
+def scorecard_figure(table, forecasts, references, baseline, scores=SCORECARD_SCORES, lead_days=range(1, 11)):
+    """One map per forecast (rows) and reference (columns): scores against lead time, compared with the baseline.
+
+    Green is better than the baseline, red worse, grey not significant (the paired confidence interval includes
+    zero). Colour strength saturates at 20% for errors and 0.1 for skill scores; labels give the values.
 
     Args:
         table (`pd.DataFrame`): rows of `scores.csv`, with differences to the baseline.
-        references (`list(str)`): references to show, one panel each.
+        forecasts (`list(str)`): forecasts to show, one row of maps each.
+        references (`list(str)`): references to show, one column of maps each.
         baseline (`str`): the forecast the differences are taken against.
         scores (`tuple`, *optional*, defaults to `SCORECARD_SCORES`): `(score, label)` pairs.
-        lead_days (`tuple(int)`, *optional*): lead times shown, in days.
+        lead_days (`iterable(int)`, *optional*): lead times shown, in days.
     """
     import matplotlib.pyplot as plt
 
-    forecasts = [name for name in table.forecast.unique() if name != baseline]
-    labels = [f"{forecast} · {label}" for forecast in forecasts for _, label in scores]
+    lead_days = list(lead_days)
     figure, axes = plt.subplots(
-        1,
+        len(forecasts),
         len(references),
-        figsize=(1.2 + 0.55 * len(lead_days) * len(references) + 2.5, 0.28 * len(labels) + 1.5),
+        figsize=(0.42 * len(lead_days) * len(references) + 2.6, 0.36 * len(scores) * len(forecasts) + 1.2),
         squeeze=False,
+        sharex=True,
         sharey=True,
     )
-    for ax, reference in zip(axes[0], references):
-        rows = table[(table.reference == reference) & table.lead_time_hours.isin([d * 24 for d in lead_days])]
-        grid = np.full((len(labels), len(lead_days)), np.nan)
-        significant = np.zeros_like(grid, dtype=bool)
-        for i, (forecast, (score, _)) in enumerate([(f, s) for f in forecasts for s in scores]):
-            for j, day in enumerate(lead_days):
-                row = rows[(rows.forecast == forecast) & (rows.score == score) & (rows.lead_time_hours == day * 24)]
-                base = rows[(rows.forecast == baseline) & (rows.score == score) & (rows.lead_time_hours == day * 24)]
-                if row.empty or base.empty or pd.isna(row.difference_to_baseline.iloc[0]):
-                    continue
-                grid[i, j], significant[i, j] = improvement(
-                    score,
-                    row.difference_to_baseline.iloc[0],
-                    base.value.iloc[0],
-                    row.difference_low.iloc[0],
-                    row.difference_high.iloc[0],
-                )
-        limit = np.nanpercentile(np.abs(grid), 95) if np.isfinite(grid).any() else 1
-        image = ax.imshow(
-            np.clip(grid, -limit, limit),
-            cmap="RdYlGn",
-            vmin=-limit,
-            vmax=limit,
-            aspect="auto",
-            alpha=np.where(significant, 1.0, 0.25),
-        )
-        for (i, j), value in np.ndenumerate(grid):
-            if significant[i, j]:
-                text = f"{value:+.0f}" if abs(value) < 100 else (">+99" if value > 0 else "<-99")
-                ax.text(j, i, text, ha="center", va="center", fontsize=7)
-        for boundary in range(len(scores), len(labels), len(scores)):
-            ax.axhline(boundary - 0.5, color="k", lw=1)
-        ax.set_xticks(range(len(lead_days)), [f"d{d}" for d in lead_days])
-        ax.set_title(f"vs {reference}")
-    axes[0][0].set_yticks(range(len(labels)), labels, fontsize=7)
-    figure.colorbar(image, ax=axes[0].tolist(), label=f"improvement over {baseline} (%)", shrink=0.6)
-    figure.suptitle(f"Scorecard against {baseline}: significant differences labelled, others faded")
+    for row, forecast in enumerate(forecasts):
+        for column, reference in enumerate(references):
+            ax = axes[row][column]
+            rows = table[(table.reference == reference) & table.forecast.isin([forecast, baseline])]
+            colours, labels = scorecard_cells(rows, forecast, baseline, scores, lead_days)
+            for (i, j), label in labels.items():
+                ax.text(j, i, label, ha="center", va="center", fontsize=6.5)
+            ax.imshow(colours, aspect="auto")
+            ax.set_xticks(range(len(lead_days)), [f"d{d}" for d in lead_days], fontsize=7)
+            ax.set_yticks(range(len(scores)), [label for _, label in scores], fontsize=7)
+            ax.set_xticks(np.arange(-0.5, len(lead_days)), minor=True)
+            ax.set_yticks(np.arange(-0.5, len(scores)), minor=True)
+            ax.grid(which="minor", color="white", lw=1)
+            ax.tick_params(which="minor", length=0)
+            if row == 0:
+                ax.set_title(f"vs {reference}", fontsize=10)
+            if column == 0:
+                ax.set_ylabel(forecast, fontsize=10, fontweight="bold")
+    figure.suptitle(
+        f"Compared with the baseline {baseline}: green better, red worse, grey not significant\n"
+        "errors (CRPS, RMSE, Brier) in % of the baseline, skill scores (ETS, SEDI, ROC, FSS) as differences",
+        fontsize=9,
+    )
+    figure.tight_layout()
     return figure
 
 
