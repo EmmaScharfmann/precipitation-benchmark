@@ -26,3 +26,18 @@ def test_brier_score_and_reliability():
     assert scores["brier_1mm"] == pytest.approx(0.125)  # ((0.5 - 1)² + 0²) / 2
     assert scores["reliability_1mm"]["count"] == [1, 1]
     assert all_scores(forecast, np.full((2, 1), np.nan), gridded=False) is None
+
+
+def test_scorecard_compares_frequency_bias_by_distance_to_one():
+    from precipitation_benchmark.visualization.plots import improvement
+
+    # Baseline predicts heavy rain at 60% of the observed frequency; the forecast at 30%: 0.3 further from 1.
+    value, significant, label = improvement("frequency_bias_20mm", -0.3, 0.6, -0.35, -0.25)
+    assert value == pytest.approx(-0.3) and significant and label == "-0.30"
+    # A baseline above 1 (1.4): predicting less often (1.2) is better.
+    value, significant, _ = improvement("frequency_bias_20mm", -0.2, 1.4, -0.25, -0.15)
+    assert value == pytest.approx(0.2) and significant
+    # An interval that crosses a bias of 1 is not called significant.
+    assert not improvement("frequency_bias_20mm", 0.3, 0.9, 0.05, 0.5)[1]
+    # Errors stay in percent of the baseline, lower is better.
+    assert improvement("brier_20mm", -0.002, 0.02, -0.003, -0.001)[2] == "+10%"

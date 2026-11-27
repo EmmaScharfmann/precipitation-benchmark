@@ -122,22 +122,38 @@ SCORECARD_SCORES = (
     ("rmse_mm", "RMSE of the mean"),
     ("brier_1mm", "Brier ≥1 mm"),
     ("brier_10mm", "Brier ≥10 mm"),
-    ("ets_1mm", "ETS ≥1 mm"),
+    ("brier_20mm", "Brier ≥20 mm"),
     ("sedi_10mm", "SEDI ≥10 mm"),
-    ("roc_area_1mm", "ROC area ≥1 mm"),
+    ("sedi_20mm", "SEDI ≥20 mm"),
+    ("frequency_bias_20mm", "Frequency bias ≥20 mm"),
     ("fss_1mm_5cells", "FSS ≥1 mm (~140 km)"),
 )
 
 
+def closer_to_one(baseline_value, difference):
+    """How much closer to 1 a bias is than the baseline's, for a forecast whose bias is the baseline's plus
+    `difference` (positive is better)."""
+    return abs(baseline_value - 1) - abs(baseline_value + difference - 1)
+
+
 def improvement(score, difference, baseline_value, low, high):
-    """Improvement over the baseline (positive is better) and whether the paired interval excludes zero.
+    """Improvement over the baseline (positive is better) and whether it is significant.
 
     Errors (CRPS, RMSE, Brier) are compared in percent of the baseline; bounded skill scores (ETS, SEDI, ROC area,
-    FSS) as absolute differences.
+    FSS) as absolute differences. A frequency bias is best at 1, so it is compared by how much closer to 1 it is;
+    that is significant when it has the same sign at both ends of the paired interval of the difference.
 
     Returns:
         `tuple(float, bool, str)`: the improvement, its significance, and its text label.
     """
+    if score.startswith("frequency_bias"):
+        if not np.isfinite(baseline_value):
+            return np.nan, False, ""
+        value = closer_to_one(baseline_value, difference)
+        ends = closer_to_one(baseline_value, low), closer_to_one(baseline_value, high)
+        crosses_one = (baseline_value + low - 1) * (baseline_value + high - 1) < 0
+        significant = not crosses_one and min(ends) * max(ends) > 0
+        return value, significant, f"{value:+.2f}"
     significant = bool(low > 0 or high < 0)
     lower_is_better = score.startswith(LOWER_IS_BETTER) or "_crps" in score
     sign = -1 if lower_is_better else 1
@@ -176,7 +192,8 @@ def scorecard_cells(rows, forecast, baseline, scores, lead_days):
             if not significant:
                 colours[i, j] = 0.86
                 continue
-            strength = min(abs(value) / (0.1 if score.startswith(ABSOLUTE) else 20), 1.0)
+            scale = 0.2 if score.startswith("frequency_bias") else 0.1 if score.startswith(ABSOLUTE) else 20
+            strength = min(abs(value) / scale, 1.0)
             colours[i, j] = 1 - strength * (1 - (green if value > 0 else red))
             labels[i, j] = label
     return colours, labels
@@ -227,7 +244,8 @@ def scorecard_figure(table, forecasts, references, baseline, scores=SCORECARD_SC
                 ax.set_ylabel(forecast, fontsize=10, fontweight="bold")
     figure.suptitle(
         f"Compared with the baseline {baseline}: green better, red worse, grey not significant\n"
-        "errors (CRPS, RMSE, Brier) in % of the baseline, skill scores (ETS, SEDI, ROC, FSS) as differences",
+        "errors (CRPS, RMSE, Brier) in % of the baseline, skill scores (SEDI, FSS) as differences, "
+        "frequency bias as how much closer to 1",
         fontsize=9,
     )
     figure.tight_layout()
