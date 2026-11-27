@@ -30,6 +30,7 @@ forecasts:
     variable: precipitation_surface
     kind: rate
     member_dim: ensemble_member
+    download_workers: 1  # several GB per initialisation while reading: parallel downloads ran out of 32 GB
   weathernext2:
     catalog: google-weathernext2-forecast-operational-virtual  # 2025-01 onwards, 64 members
     variable: total_precipitation_surface

@@ -109,7 +109,8 @@ def load_forecasts(
         hours (`int`, *optional*): accumulation window; `None` keeps the source's native steps.
         cache (`str` or `Path`): folder for cached initialisations.
         members (`int`, *optional*): keep only the first `members` members.
-        workers (`int`, *optional*, defaults to 8): initialisations downloaded at the same time.
+        workers (`int`, *optional*, defaults to 8): initialisations downloaded at the same time, at most the source's
+            own `download_workers` when it sets one.
 
     Returns:
         `xr.DataArray` of shape `(init_time, lead_time, member, latitude, longitude)`, in mm per window, backed by
@@ -150,7 +151,8 @@ def load_forecasts(
             save(portable(windows), folder / f"{init_time:%Y%m%dT%H}.nc")
             logger.info("%s: cached %s", name, init_time)
 
-        parallel(download, to_read, workers)
+        # Some sources need several GB per initialisation while reading: their own limit keeps memory bounded.
+        parallel(download, to_read, min(workers, source.get("download_workers", workers)))
     frames = []
     for init_time in init_times:
         path = folder / f"{init_time:%Y%m%dT%H}.nc"

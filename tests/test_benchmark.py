@@ -244,3 +244,45 @@ def test_reference_falls_back_on_per_step_stores_after_its_archive(monkeypatch):
     assert np.allclose(day.sel(time="2026-01-01T05:00"), 2.0)
     assert np.isnan(day.sel(time="2026-01-01T06:00")).all()  # the hour with the missing step
     assert np.isfinite(day.sel(time="2026-01-01T07:00")).all()
+
+
+def test_a_source_can_limit_its_parallel_downloads(tmp_path, monkeypatch):
+    import threading
+
+    active, peak, lock = [0], [0], threading.Lock()
+    original = forecasts.read_forecast
+
+    def counting(*args, **kwargs):
+        with lock:
+            active[0] += 1
+            peak[0] = max(peak[0], active[0])
+        try:
+            return original(*args, **kwargs)
+        finally:
+            with lock:
+                active[0] -= 1
+
+    monkeypatch.setattr(forecasts, "read_forecast", counting)
+    monkeypatch.setattr(forecasts, "open_catalog_dataset", lambda name: fake_forecast(2))
+    source = {
+        "catalog": "fake",
+        "variable": "precipitation_surface",
+        "kind": "rate",
+        "member_dim": "ensemble_member",
+        "download_workers": 1,
+    }
+    box = {"south": 45.0, "north": 50.0, "west": 0.0, "east": 5.0}
+    latitudes, longitudes = benchmark.target_grid(box, 0.25)
+    forecasts.load_forecasts(
+        "fake",
+        source,
+        pd.date_range("2025-10-01", periods=3),
+        benchmark.lead_times(12, 24, 12),
+        box,
+        latitudes,
+        longitudes,
+        12,
+        tmp_path,
+        workers=8,
+    )
+    assert peak[0] == 1
