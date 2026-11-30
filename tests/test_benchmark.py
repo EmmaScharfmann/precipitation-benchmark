@@ -2,6 +2,7 @@
 
 import numpy as np
 import pandas as pd
+import pytest
 import xarray as xr
 
 from precipitation_benchmark.data import forecasts
@@ -77,6 +78,17 @@ def test_benchmark_scores_every_forecast_and_lead_time(tmp_path, monkeypatch):
     assert set(crps.forecast) == {"ensemble", "single"}
     assert sorted(crps.lead_time_hours.unique()) == [12, 24, 36, 48]
     assert (tmp_path / "out" / "scores.csv").exists()
+    daily = pd.read_csv(tmp_path / "out" / "scores_daily.csv")  # lead times 12 and 24 h are day 1, 36 and 48 h day 2
+    assert sorted(daily.lead_day.unique()) == [1, 2]
+    rmse = (
+        table[(table.score == "rmse_mm") & (table.forecast == "ensemble")]
+        .set_index("lead_time_hours")
+        .value.astype(float)
+    )
+    day_one = daily[(daily.score == "rmse_mm") & (daily.forecast == "ensemble") & (daily.lead_day == 1)].iloc[0]
+    assert day_one.value == pytest.approx(np.sqrt((rmse[12] ** 2 + rmse[24] ** 2) / 2))  # pooled, not averaged
+    assert day_one.low < day_one.value < day_one.high
+    assert daily[(daily.forecast == "ensemble")].difference_to_baseline.fillna(0).eq(0).all()  # the baseline
     cached = sorted((tmp_path / "cache" / "forecasts").glob("*/ensemble/12h_allmembers/*.nc"))
     assert len(cached) == 3
     again = benchmark.run({**settings, "workers": 1}, sources)  # from the cache, scored in a single process

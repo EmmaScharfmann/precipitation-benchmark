@@ -21,6 +21,7 @@ thresholds_mm: [1, 5, 10, 20]  # mm per window; wet windows (≥0.1 mm) are coun
 fss_sizes_cells: [1, 3, 5, 7, 9, 11, 13, 15, 17, 19, 21]  # odd window sizes, 28 to 580 km at 0.25°
 bootstrap_samples: 500  # resamples of the initialisations for confidence intervals
 confidence: 0.9  # central interval reported as low and high
+bootstrap_block: 7  # consecutive initialisations resampled together: forecasts of nearby days are correlated
 baseline_forecast: ifs_ens  # differences to this forecast get their own intervals
 cache_dir: data
 workers: 8  # downloads run at the same time

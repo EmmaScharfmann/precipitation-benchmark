@@ -120,6 +120,7 @@ def run(settings, sources):
         thresholds=tuple(settings.get("thresholds_mm", metrics.THRESHOLDS)),
         sizes=tuple(settings.get("fss_sizes_cells", metrics.FSS_SIZES)),
         samples=int(settings.get("bootstrap_samples", 500)),
+        block=int(settings.get("bootstrap_block", 1)),
         confidence=float(settings.get("confidence", 0.9)),
         baseline=settings.get("baseline_forecast") or settings["forecasts"][0],
         common_cases=settings.get("common_cases", True),
@@ -156,6 +157,7 @@ def run(settings, sources):
         references.prepare(name, needed)
 
     rows, details = [], {}
+    daily = DailyScores(options)
     workers = int(settings.get("workers", 8))
     # Fresh processes ("spawn"): forking a process that already runs download threads can deadlock.
     pool = ProcessPoolExecutor(workers, mp_context=multiprocessing.get_context("spawn")) if workers > 1 else None
@@ -175,6 +177,7 @@ def run(settings, sources):
             new_rows, new_details = summarise(results, evaluated, reference_name, lead_hours, options)
             rows += new_rows
             details.update(new_details)
+            daily.add(reference_name, lead_hours, evaluated)
         elapsed = time.monotonic() - started
         logger.info(
             "scored lead time %d h (%d/%d), %.0f s so far, about %.0f s left",
@@ -190,6 +193,7 @@ def run(settings, sources):
     output = Path(settings["output_dir"])
     output.mkdir(parents=True, exist_ok=True)
     table.to_csv(output / "scores.csv", index=False)
+    pd.DataFrame(daily.rows()).to_csv(output / "scores_daily.csv", index=False)
     (output / "scores.json").write_text(json.dumps(details))
     (output / "settings.json").write_text(json.dumps(settings, default=str, indent=1))
     logger.info("wrote %d scores to %s (baseline for differences: %s)", len(table), output, options.baseline)
@@ -198,8 +202,8 @@ def run(settings, sources):
 
 @dataclass
 class ScoringOptions:
-    """Thresholds (mm), FSS window sizes (cells), bootstrap samples and confidence, and the forecast that
-    differences are taken against."""
+    """Thresholds (mm), FSS window sizes (cells), bootstrap samples, block length (initialisations drawn together) and
+    confidence, and the forecast that differences are taken against."""
 
     thresholds: tuple
     sizes: tuple
@@ -207,6 +211,7 @@ class ScoringOptions:
     confidence: float
     baseline: str
     common_cases: bool = True
+    block: int = 1
 
 
 def score_lead(slices, windows, valid, references, reference_name, options):
@@ -262,18 +267,24 @@ def score_all(results, lead_hours, options, pool=None):
 def evaluate(predicted, observed, gridded, lead_hours, options):
     """Scores of one forecast at one lead time against one reference, with bootstrap samples.
 
-    Runs in a worker process. The resampled cases depend only on the lead time, so every forecast scored at the same
-    lead time uses the same samples, and differences between forecasts stay paired.
+    Runs in a worker process. The resampled cases are the same at every lead time, for every forecast and reference, so
+    differences between forecasts stay paired and the lead times of one day can be pooled (see `DailyScores`).
 
     Returns:
-        `dict`: `draws` (per score, the estimate followed by the bootstrap samples), `intensity`, `reliability`, and
-        `rank_histogram` for ensembles.
+        `dict`: `draws` (per score, the estimate followed by the bootstrap samples), `sums` (the components behind
+        them, summed over the resampled cases), `sizes`, `members`, `intensity`, `reliability`, and `rank_histogram`
+        for ensembles.
     """
     sizes = options.sizes if gridded else ()
+    members = predicted.shape[1]
     parts = components.case_components(predicted, observed, options.thresholds, sizes, gridded)
-    weights = components.resampling_weights(len(predicted), options.samples, seed=lead_hours)
+    weights = components.resampling_weights(len(predicted), options.samples, seed=0, block=options.block)
+    sums = components.resampled_sums(parts, weights)
     result = {
-        "draws": components.bootstrap(parts, weights, options.thresholds, sizes, predicted.shape[1]),
+        "draws": components.scores_from_resampled(sums, options.thresholds, sizes, members),
+        "sums": sums,
+        "sizes": sizes,
+        "members": members,
         "intensity": metrics.intensity(predicted, observed),
         "reliability": metrics.probability(predicted, observed, options.thresholds),
     }
@@ -312,14 +323,58 @@ def summarise(results, evaluated, reference_name, lead_hours, options):
                 if part in evaluated[name]
             },
         }
-        for score, values in draws.items():
-            low, high = components.interval(values[1:], options.confidence)
-            row = {**key, "score": score, "value": values[0], "low": low, "high": high}
-            baseline = evaluated.get(options.baseline, {}).get("draws", {})
-            if score in baseline:
-                difference = values - baseline[score]
-                row["difference_to_baseline"] = difference[0]
-                row["difference_low"], row["difference_high"] = components.interval(difference[1:], options.confidence)
-            rows.append(row)
+        rows += score_rows(key, draws, evaluated.get(options.baseline, {}).get("draws", {}), options.confidence)
         rows += [{**key, "score": score, "value": value} for score, value in evaluated[name]["intensity"].items()]
     return rows, details
+
+
+def score_rows(key, draws, baseline_draws, confidence):
+    """Rows of `scores.csv` for one forecast: estimate and interval of every score, and of its difference to the
+    baseline when the baseline has the score (the difference is taken sample by sample, so it is paired)."""
+    rows = []
+    for score, values in draws.items():
+        low, high = components.interval(values[1:], confidence)
+        row = {**key, "score": score, "value": values[0], "low": low, "high": high}
+        if score in baseline_draws:
+            difference = values - baseline_draws[score]
+            row["difference_to_baseline"] = difference[0]
+            row["difference_low"], row["difference_high"] = components.interval(difference[1:], confidence)
+        rows.append(row)
+    return rows
+
+
+class DailyScores:
+    """Scores per lead day, from the cases of all the lead times of the day pooled.
+
+    A score of a day is computed from the components summed over its lead times (four 6-hour windows), and its
+    interval from the same bootstrap samples of the initialisations, not by averaging the scores or intervals of the
+    windows. For an RMSE, the squared errors are pooled before the square root; contingency scores such as SEDI use
+    the pooled counts.
+    """
+
+    def __init__(self, options):
+        self.options = options
+        self.pooled = {}  # (reference, day) -> forecast -> {"sums", "sizes", "members"}
+
+    def add(self, reference_name, lead_hours, evaluated):
+        """Adds one lead time of every forecast, from `evaluate`, to its day: 1 to 24 h is day 1, and so on."""
+        day = -(-lead_hours // 24)
+        pooled = self.pooled.setdefault((reference_name, day), {})
+        for name, result in evaluated.items():
+            sums = components.add_sums(pooled.get(name, {}).get("sums"), result["sums"])
+            pooled[name] = {"sums": sums, "sizes": result["sizes"], "members": result["members"]}
+
+    def rows(self):
+        """Rows like those of `scores.csv`, with a `lead_day` in place of the lead time and window."""
+        rows = []
+        for (reference_name, day), forecasts in sorted(self.pooled.items()):
+            draws = {
+                name: components.scores_from_resampled(
+                    pooled["sums"], self.options.thresholds, pooled["sizes"], pooled["members"]
+                )
+                for name, pooled in forecasts.items()
+            }
+            for name, values in draws.items():
+                key = {"forecast": name, "reference": reference_name, "lead_day": day}
+                rows += score_rows(key, values, draws.get(self.options.baseline, {}), self.options.confidence)
+        return rows

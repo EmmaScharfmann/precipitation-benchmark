@@ -90,3 +90,56 @@ def test_bootstrap_first_row_is_the_estimate_and_paired_differences_are_tighter(
     low, high = components.interval(draws[0]["crps_mm"][1:])
     paired_low, paired_high = components.interval(draws[1]["crps_mm"][1:] - draws[0]["crps_mm"][1:])
     assert low < draws[0]["crps_mm"][0] < high and paired_high - paired_low < (high - low) / 3
+
+
+def test_blocks_keep_the_sample_size_and_one_case_blocks_are_the_plain_bootstrap():
+    plain = components.resampling_weights(40, 50, seed=3)
+    assert np.array_equal(plain, components.resampling_weights(40, 50, seed=3, block=1))
+    blocked = components.resampling_weights(
+        40, 50, seed=3, block=7
+    )  # 40 is not a multiple of 7: the last block is cut
+    assert blocked[0].tolist() == [1.0] * 40 and (blocked[1:].sum(1) == 40).all()
+    assert (
+        components.resampling_weights(5, 10, block=50)[1:].sum(1).tolist() == [5.0] * 10
+    )  # block capped at the cases
+
+
+def test_blocks_widen_the_interval_of_correlated_cases():
+    rng = np.random.default_rng(8)
+    errors = np.zeros(300)
+    for i in range(1, 300):  # errors of nearby days persist
+        errors[i] = 0.9 * errors[i - 1] + rng.normal()
+    reference = np.zeros((300, 1, 1))
+    forecast = errors[:, None, None, None]
+    parts = components.case_components(forecast, reference, THRESHOLDS, (), gridded=False)
+    widths = []
+    for block in (1, 20):
+        weights = components.resampling_weights(300, 400, seed=1, block=block)
+        rmse = components.bootstrap(parts, weights, THRESHOLDS, (), 1)["rmse_mm"]
+        low, high = components.interval(rmse[1:])
+        widths.append(high - low)
+    assert widths[1] > 2 * widths[0]
+
+
+def test_pooled_windows_score_the_pooled_cases_and_share_the_samples():
+    reference = rain(9, (30, 2, 6, 6))  # two windows of the same day
+    forecast = np.clip(reference[:, :, None] + np.random.default_rng(10).normal(0, 1, (30, 2, 4, 6, 6)), 0, None)
+    weights = components.resampling_weights(30, 100, seed=0, block=5)
+    pooled = None
+    for window in range(2):
+        parts = components.case_components(forecast[:, window], reference[:, window], THRESHOLDS, (), True)
+        pooled = components.add_sums(pooled, components.resampled_sums(parts, weights))
+    draws = components.scores_from_resampled(pooled, THRESHOLDS, (), 4)
+    mse = [((forecast[:, w].mean(1) - reference[:, w]) ** 2).mean() for w in range(2)]
+    assert draws["rmse_mm"][0] == pytest.approx(np.sqrt(np.mean(mse)))  # pooled squared errors, not a mean of RMSEs
+    both = components.case_components(
+        np.concatenate([forecast[:, 0], forecast[:, 1]]),
+        np.concatenate([reference[:, 0], reference[:, 1]]),
+        THRESHOLDS,
+        (),
+        True,
+    )
+    assert draws["sedi_1mm"][0] == pytest.approx(
+        components.scores_from_sums({k: v.sum(0) for k, v in both.items()}, THRESHOLDS, (), 4)["sedi_1mm"]
+    )
+    assert (draws["rmse_mm"][1:] != draws["rmse_mm"][0]).any()

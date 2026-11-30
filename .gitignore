@@ -6,3 +6,6 @@ __pycache__/
 /experiments/
 uv.lock
 *.sbatch
+space/
+.idea/
+scripts/export_space_data.py

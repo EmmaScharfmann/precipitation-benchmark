@@ -67,6 +67,12 @@ uv run python scripts/evaluate.py --config configs/france.yaml --start 2025-10-0
 In `output_dir`: `scores.csv` (one row per forecast, reference, lead time and score), `scores.json` (everything,
 including FSS curves and reliability tables), and one lead-time figure per reference.
 
+`scores_daily.csv` has the same columns with a `lead_day` in place of the lead time: the scores of the cases of all the
+lead times of a day pooled (an RMSE pools the squared errors), with intervals from the same bootstrap samples. Samples
+are shared by all lead times, forecasts and references, so differences stay paired. Forecasts started on nearby days
+are correlated; `bootstrap_block` (in initialisations, 1 by default) resamples that many consecutive ones together,
+which widens the intervals to what the data support.
+
 ## Adding a forecast
 
 Add an entry to `configs/sources.yaml` with its catalog identifier, precipitation variable, `kind` and member

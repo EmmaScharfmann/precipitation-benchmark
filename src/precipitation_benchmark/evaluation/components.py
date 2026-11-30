@@ -227,14 +227,56 @@ def scores_from_sums(sums, thresholds, sizes=(), members=1):
     return {key: float(value) for key, value in scores.items()}
 
 
-def resampling_weights(cases, samples, seed=0):
-    """How many times each case is drawn in each bootstrap sample: `(samples, cases)`; row 0 is every case once."""
+def resampling_weights(cases, samples, seed=0, block=1):
+    """How many times each case is drawn in each bootstrap sample: `(samples, cases)`; row 0 is every case once.
+
+    Args:
+        cases (`int`): number of cases (initialisations, in time order).
+        samples (`int`): number of bootstrap samples.
+        seed (`int`, *optional*, defaults to 0): seed of the draws.
+        block (`int`, *optional*, defaults to 1): number of consecutive cases drawn together, wrapping around the end.
+            Forecasts started on nearby days are correlated, and drawing them one by one makes intervals too narrow;
+            a block of about a week keeps that correlation. With 1, cases are drawn one by one.
+    """
     rng = np.random.default_rng(seed)
+    block = max(1, min(int(block), cases))
     weights = np.zeros((samples + 1, cases))
     weights[0] = 1
-    draws = rng.integers(0, cases, size=(samples, cases))
+    starts = rng.integers(0, cases, size=(samples, -(-cases // block)))
+    draws = ((starts[:, :, None] + np.arange(block)) % cases).reshape(samples, -1)[:, :cases]
     np.add.at(weights, (np.arange(1, samples + 1)[:, None], draws), 1)
     return weights
+
+
+def resampled_sums(components, weights):
+    """Components summed over the cases drawn by every row of `weights`.
+
+    Returns:
+        `dict(str, np.ndarray)`: for each component, an array `(len(weights), ...)`; row 0 sums every case once.
+    """
+    return {
+        key: (weights @ value.reshape(len(value), -1)).reshape(len(weights), *value.shape[1:])
+        for key, value in components.items()
+    }
+
+
+def add_sums(first, second):
+    """Component sums of two sets of cases scored with the same `weights`, e.g. two lead times of one day, so that
+    a score of the pooled cases is resampled with the same draws; `first` may be None."""
+    return second if first is None else {key: first[key] + second[key] for key in second}
+
+
+def scores_from_resampled(sums, thresholds, sizes=(), members=1):
+    """Scores for every row of `resampled_sums`: row 0 is the estimate, the others bootstrap samples.
+
+    Returns:
+        `dict(str, np.ndarray)`: one array of `len(rows)` values per score.
+    """
+    rows = [
+        scores_from_sums({key: value[row] for key, value in sums.items()}, thresholds, sizes, members)
+        for row in range(len(next(iter(sums.values()))))
+    ]
+    return {name: np.array([row[name] for row in rows]) for name in rows[0]}
 
 
 def bootstrap(components, weights, thresholds, sizes=(), members=1):
@@ -243,15 +285,7 @@ def bootstrap(components, weights, thresholds, sizes=(), members=1):
     Returns:
         `dict(str, np.ndarray)`: one array of `len(weights)` values per score.
     """
-    flat = {key: value.reshape(len(value), -1) for key, value in components.items()}
-    sums = {key: weights @ value for key, value in flat.items()}
-    rows = [
-        scores_from_sums(
-            {key: sums[key][row].reshape(components[key].shape[1:]) for key in sums}, thresholds, sizes, members
-        )
-        for row in range(len(weights))
-    ]
-    return {name: np.array([row[name] for row in rows]) for name in rows[0]}
+    return scores_from_resampled(resampled_sums(components, weights), thresholds, sizes, members)
 
 
 def interval(samples, confidence=0.9):
