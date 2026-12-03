@@ -48,6 +48,20 @@ forecasts:
     select: {statistic: mean}  # members are not published, only the mean and quantiles
     regrid: true
 
+  # Climatologies: the same date and time of day in past years of a rain dataset, as an ensemble (one member per
+  # year and per day within days_around). The baseline every forecast should beat. Years must end before the
+  # evaluated period.
+  climatology_pardig:
+    type: climatology
+    reference: pardig
+    years: [2016, 2024]
+    days_around: 3  # 9 years x 7 days = 63 members
+  climatology_imerg:
+    type: climatology
+    reference: imerg
+    years: [2016, 2024]
+    days_around: 3
+
 references:
   pardig:
     type: pardig

@@ -14,6 +14,7 @@ import xarray as xr
 
 from precipitation_benchmark.config import optional_int
 from precipitation_benchmark.data import observations
+from precipitation_benchmark.data.climatology import load_climatology
 from precipitation_benchmark.data.forecasts import load_forecasts
 from precipitation_benchmark.data.references import load_reference
 from precipitation_benchmark.evaluation import metrics, scoring
@@ -137,6 +138,21 @@ def run(settings, sources):
     forecasts = {}
     for name in settings["forecasts"]:
         source = sources["forecasts"][name]
+        if source.get("type") == "climatology":
+            forecasts[name] = load_climatology(
+                name,
+                source,
+                sources["references"][source["reference"]],
+                init_times,
+                leads,
+                box,
+                latitudes,
+                longitudes,
+                hours,
+                settings["cache_dir"],
+                int(settings.get("workers", 8)),
+            )
+            continue
         forecasts[name] = load_forecasts(
             name,
             source,

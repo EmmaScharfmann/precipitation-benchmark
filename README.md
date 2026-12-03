@@ -87,6 +87,14 @@ which widens the intervals to what the data support.
 [`evaluation/metrics/README.md`](src/precipitation_benchmark/evaluation/metrics/README.md): one file with a small
 class, then one line in the registry.
 
+## Climatology
+
+`climatology_pardig` and `climatology_imerg` (in `configs/sources.yaml`) are the forecasts you make without a weather
+model: for each window, the same date and time of day in 2016-2024 of PARDIG or IMERG, with the 3 days on each side,
+as a 63-member ensemble. Add them to `forecasts` to score them like any model, e.g. as the reference line of an RMSE
+figure. The past years are read once (an hour or so per dataset over France) and cached in
+`cache_dir/climatology/`.
+
 ## Adding a forecast
 
 Add an entry to `configs/sources.yaml` with its catalog identifier, precipitation variable, `kind` and member

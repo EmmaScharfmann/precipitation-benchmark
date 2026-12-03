@@ -52,7 +52,7 @@ def test_benchmark_scores_every_forecast_and_lead_time(tmp_path, monkeypatch):
         "period": {"start": "2025-10-01", "end": "2025-10-03"},
         "lead_times_hours": {"first": 12, "last": 48, "step": 12},
         "accumulation_hours": 12,
-        "forecasts": ["ensemble", "single"],
+        "forecasts": ["ensemble", "single", "climatology"],
         "references": ["reference"],
         "members": "all",
         "fss_sizes_cells": [1, 3],
@@ -70,12 +70,18 @@ def test_benchmark_scores_every_forecast_and_lead_time(tmp_path, monkeypatch):
                 "member_dim": "ensemble_member",
             },
             "single": {"catalog": "fake-single", "variable": "precipitation_surface", "kind": "rate"},
+            "climatology": {"type": "climatology", "reference": "reference", "years": [2023, 2024], "days_around": 1},
         },
         "references": {"reference": {"type": "pardig"}},
     }
+    from precipitation_benchmark.data import climatology
+
+    monkeypatch.setattr(climatology, "load_reference", fake_reference)
     table = benchmark.run(settings, sources)
     crps = table[table.score == "ensemble_crps_mm"]
-    assert set(crps.forecast) == {"ensemble", "single"}
+    assert set(crps.forecast) == {"ensemble", "single", "climatology"}
+    rmse = table[(table.score == "rmse_mm") & (table.forecast == "climatology")]
+    assert rmse.value.notna().all() and rmse.difference_to_baseline.notna().all()
     assert sorted(crps.lead_time_hours.unique()) == [12, 24, 36, 48]
     assert (tmp_path / "out" / "scores.csv").exists()
     daily = pd.read_csv(tmp_path / "out" / "scores_daily.csv")  # lead times 12 and 24 h are day 1, 36 and 48 h day 2
@@ -298,3 +304,50 @@ def test_a_source_can_limit_its_parallel_downloads(tmp_path, monkeypatch):
         workers=8,
     )
     assert peak[0] == 1
+
+
+def test_climatology_members_are_the_same_dates_in_past_years(tmp_path, monkeypatch):
+    from precipitation_benchmark.data import climatology
+
+    latitudes, longitudes = np.array([45.0, 45.25]), np.array([2.0, 2.25])
+
+    def fake_reference(name, reference, hours, box, lat, lon, cache, workers=1):
+        hours = pd.DatetimeIndex(hours)
+        # One mm per hour times the year's last digit, so every window says which year it comes from.
+        values = np.broadcast_to((hours.year % 10).values[:, None, None], (len(hours), 2, 2)).astype(float)
+        if hours[0].year == 2021 and hours[0].month == 3:
+            values = np.where(np.arange(2)[None, :, None] == 0, np.nan, values)  # one row unobserved in March 2021
+        return xr.DataArray(values, dims=("time", "latitude", "longitude"), coords={"time": hours})
+
+    monkeypatch.setattr(climatology, "load_reference", fake_reference)
+    source = {"reference": "pardig", "years": [2020, 2022], "days_around": 1}
+    field = climatology.load_climatology(
+        "climatology",
+        source,
+        {"type": "pardig"},
+        pd.date_range("2025-03-01", periods=2),
+        benchmark.lead_times(6, 24, 6),
+        {},
+        latitudes,
+        longitudes,
+        6,
+        tmp_path,
+    )
+    assert field.sizes["member"] == 9 and field.window_hours.values.tolist() == [6.0] * 4  # 3 years x 3 days
+    members = field.sel(init_time="2025-03-02", lead_time=np.timedelta64(12, "h")).values  # window ending 12 UTC
+    assert sorted(set(members[:, 1, 1].tolist())) == [0.0, 6.0, 12.0]  # 6 hours x 2020, 2021, 2022
+    assert np.allclose(members[3:6, 0, 0], members[[0, 1, 2, 6, 7, 8], 0, 0].mean())  # 2021 missing: mean of others
+    assert (tmp_path / "climatology").exists()  # built once, then read from the cache
+    with pytest.raises(ValueError, match="must end before"):
+        climatology.load_climatology(
+            "climatology",
+            {**source, "years": [2020, 2025]},
+            {"type": "pardig"},
+            pd.date_range("2025-03-01", periods=2),
+            benchmark.lead_times(6, 24, 6),
+            {},
+            latitudes,
+            longitudes,
+            6,
+            tmp_path,
+        )
