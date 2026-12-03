@@ -14,7 +14,7 @@ KINDS = ("rate", "depth_mm", "depth_m", "cumulative_mm", "cumulative_m")
 
 
 def step_depths(field, kind, lead_dim="lead_time"):
-    """Converts a forecast precipitation field to the depth fallen during each step, in millimetres.
+    """Converts a forecast precipitation field in millimetres.
 
     Args:
         field (`xr.DataArray`):
@@ -81,6 +81,7 @@ def accumulate(depths, hours=None, lead_dim="lead_time", start=None):
     kept = [end for end in ends if end % window == np.timedelta64(0, "h") and (end - window) in position]
     if not kept:
         raise ValueError(f"no {hours}-hour window falls on the forecast's step boundaries")
+    
     # Steps from boundary position[end - window] to position[end]; a missing step only spoils its own window.
     sums = [
         np.take(depths.values, range(position[end - window], position[end]), axis=axis).sum(axis=axis, keepdims=True)

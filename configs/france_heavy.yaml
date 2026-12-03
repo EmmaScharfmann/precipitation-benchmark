@@ -1,5 +1,0 @@
-# One month over France, to try settings and new scores quickly.
-#   python scripts/evaluate.py --config configs/france_month.yaml
-extends: france.yaml
-thresholds_mm: [1, 10, 20, 50]  # mm in 6 hours
-output_dir: outputs/france_heavy

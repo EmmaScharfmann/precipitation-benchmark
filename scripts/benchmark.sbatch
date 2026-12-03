@@ -10,15 +10,14 @@
 #SBATCH --time=12:00:00
 
 RUNS=(
-  "--config configs/france.yaml --output_dir outputs/france_ensembles"
-  "--config configs/france.yaml --start 2025-07-02 --end 2025-08-31 --output_dir outputs/france_summer"
-  "--config configs/france.yaml --start 2025-10-01 --end 2025-12-31 --output_dir outputs/france_autumn"
-  "--config configs/france.yaml --start 2025-12-01 --end 2026-02-28 --output_dir outputs/france_winter"
   "--config configs/france.yaml --start 2025-07-02 --end 2026-06-30 --output_dir outputs/france_year"
-  "--config configs/france_heavy.yaml --start 2025-07-02 --end 2025-09-30 --output_dir outputs/france_heavy_summer"
-  "--config configs/france_heavy.yaml --start 2025-12-01 --end 2026-02-28 --output_dir outputs/france_heavy_winter"
+  "--config configs/france.yaml --start 2025-07-02 --end 2025-09-30 --output_dir outputs/france_summer"
+  "--config configs/france.yaml --start 2025-12-01 --end 2026-02-28 --output_dir outputs/france_winter"
   "--config configs/conus.yaml --start 2025-07-02 --end 2026-06-30 --output_dir outputs/conus_year"
+  "--config configs/conus.yaml --start 2025-07-02 --end 2025-09-30 --output_dir outputs/conus_summer"
+  "--config configs/conus.yaml --start 2025-12-01 --end 2026-02-28 --output_dir outputs/conus_winter"
 )
+
 FORECASTS="--forecasts aifs_ens ifs_ens gefs weathernext2"
 
 cd "$SLURM_SUBMIT_DIR"

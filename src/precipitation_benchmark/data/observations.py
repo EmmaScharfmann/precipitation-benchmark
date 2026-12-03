@@ -34,12 +34,7 @@ logger = logging.getLogger(__name__)
 DATA_GOUV = "https://www.data.gouv.fr/api/1/datasets/donnees-climatologiques-de-base-horaires/"
 KNMI_API = "https://api.dataplatform.knmi.nl/open-data/v1/datasets"
 EURADCLIM = ("RAD_OPERA_HOURLY_RAINFALL_ACCUMULATION_EURADCLIM", "3.0")
-# KNMI publishes this shared anonymous key; it is heavily rate limited, so set
-# KNMI_API_KEY to a free personal key from developer.dataplatform.knmi.nl.
-KNMI_ANONYMOUS_KEY = (
-    "eyJvcmciOiI1ZTU1NGUxOTI3NGE5NjAwMDEyYTNlYjEiLCJpZCI6IjUzYTg1ZDBhMmQ5YzRkYzJiYWNlNzQ4"
-    "NTQ2Zjk4ODExIiwiaCI6Im11cm11cjEyOCJ9"
-)
+
 # Quality codes of RR1: 0 protected, 1 validated, 9 filtered, 2 doubtful.
 GOOD_QUALITY = {0, 1, 9}
 
@@ -244,8 +239,14 @@ def at_stations(fields, stations):
 
 
 def _knmi_headers():
-    return {"Authorization": os.environ.get("KNMI_API_KEY", KNMI_ANONYMOUS_KEY)}
-
+    key = os.environ.get("KNMI_API_KEY")
+    if not key:
+        raise RuntimeError(
+            "EURADCLIM needs a KNMI Open Data API key: set KNMI_API_KEY to a free personal key "
+            "from https://developer.dataplatform.knmi.nl, or to the anonymous key published in its "
+            "Open Data API documentation."
+        )
+    return {"Authorization": key}
 
 def _knmi_get(url, params=None, attempts=8):
     for attempt in range(attempts):

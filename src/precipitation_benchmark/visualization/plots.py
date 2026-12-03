@@ -16,6 +16,22 @@ DEFAULT_SCORES = (
     ("fss_1mm_5cells", "FSS ≥1 mm, 5-cell window"),
 )
 
+LOWER_IS_BETTER = ("crps", "rmse", "mae", "brier")
+ABSOLUTE = ("ets", "sedi", "roc_area", "fss", "csi")
+
+SCORECARD_SCORES = (
+    ("ensemble_crps_mm", "CRPS"),
+    ("rmse_mm", "RMSE of the mean"),
+    ("brier_1mm", "Brier ≥1 mm"),
+    ("brier_10mm", "Brier ≥10 mm"),
+    ("brier_20mm", "Brier ≥20 mm"),
+    ("sedi_10mm", "SEDI ≥10 mm"),
+    ("sedi_20mm", "SEDI ≥20 mm"),
+    ("frequency_bias_20mm", "Frequency bias ≥20 mm"),
+    ("fss_1mm_5cells", "FSS ≥1 mm (~140 km)"),
+)
+
+
 
 def _panels(count, columns=3, width=5.0, height=3.4):
     import matplotlib.pyplot as plt
@@ -113,21 +129,6 @@ def reliability_figure(details, reference, lead_time_hours, threshold="1mm"):
     figure.tight_layout()
     return figure
 
-
-LOWER_IS_BETTER = ("crps", "rmse", "mae", "brier")
-# Scores on a bounded 0-1 skill scale are compared in absolute terms: relative changes explode near zero.
-ABSOLUTE = ("ets", "sedi", "roc_area", "fss", "csi")
-SCORECARD_SCORES = (
-    ("ensemble_crps_mm", "CRPS"),
-    ("rmse_mm", "RMSE of the mean"),
-    ("brier_1mm", "Brier ≥1 mm"),
-    ("brier_10mm", "Brier ≥10 mm"),
-    ("brier_20mm", "Brier ≥20 mm"),
-    ("sedi_10mm", "SEDI ≥10 mm"),
-    ("sedi_20mm", "SEDI ≥20 mm"),
-    ("frequency_bias_20mm", "Frequency bias ≥20 mm"),
-    ("fss_1mm_5cells", "FSS ≥1 mm (~140 km)"),
-)
 
 
 def closer_to_one(baseline_value, difference):

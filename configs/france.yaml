@@ -7,8 +7,8 @@ regions:
 region: france
 grid_degrees: 0.25
 period:
-  start: "2025-07-02"  # first day with AIFS ENS
-  end: "2025-12-31"  # last day of the public PARDIG archive
+  start: "2025-07-02" 
+  end: "2026-06-30"  
   init_hours: [0]
   every_days: 1
 lead_times_hours: {first: 6, last: 240, step: 6}
@@ -17,12 +17,12 @@ forecasts: [aifs_single, aifs_ens, ifs_ens, gfs, gefs, weathernext2]
 references: [pardig, imerg, meteo_france_gauges]
 members: 10  # first members of each ensemble; 'all' keeps every member
 common_cases: true  # score every forecast on the same initialisations
-thresholds_mm: [1, 5, 10, 20]  # mm per window; wet windows (≥0.1 mm) are counted separately
-fss_sizes_cells: [1, 3, 5, 7, 9, 11, 13, 15, 17, 19, 21]  # odd window sizes, 28 to 580 km at 0.25°
+thresholds_mm: [1, 20]  # mm per window
+fss_sizes_cells: []  # window sizes, 28 to 580 km at 0.25°
 bootstrap_samples: 500  # resamples of the initialisations for confidence intervals
-confidence: 0.9  # central interval reported as low and high
+confidence: 0.95  
 bootstrap_block: 7  # consecutive initialisations resampled together: forecasts of nearby days are correlated
-baseline_forecast: ifs_ens  # differences to this forecast get their own intervals
+baseline_forecast: ifs_ens  
 cache_dir: data
-workers: 8  # downloads run at the same time
+workers: 8  
 output_dir: outputs/france
