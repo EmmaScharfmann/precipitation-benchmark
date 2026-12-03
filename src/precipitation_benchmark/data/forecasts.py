@@ -33,11 +33,17 @@ def save(field, path):
 
 
 def parallel(function, items, workers):
-    """Calls `function` on every item with `workers` threads; downloads spend most of their time waiting."""
+    """Calls `function` on every item with `workers` threads; downloads spend most of their time waiting.
+
+    Dask is imported before the threads start: xarray imports it on first use, and several threads importing it at
+    once can deadlock.
+    """
     if workers <= 1 or len(items) <= 1:
         for item in items:
             function(item)
         return
+    import dask  # noqa: F401
+
     with ThreadPoolExecutor(workers) as pool:
         for future in [pool.submit(function, item) for item in items]:
             future.result()  # re-raises the first error
