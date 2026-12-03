@@ -17,6 +17,7 @@ forecasts: [aifs_single, aifs_ens, ifs_ens, gfs, gefs, weathernext2]
 references: [pardig, imerg, meteo_france_gauges]
 members: 10  # first members of each ensemble; 'all' keeps every member
 common_cases: true  # score every forecast on the same initialisations
+# metrics: [rmse, crps, brier, sedi, frequency_bias]  # all by default; see scripts/list_metrics.py
 thresholds_mm: [1, 20]  # mm per window
 fss_sizes_cells: []  # window sizes, 28 to 580 km at 0.25°
 bootstrap_samples: 500  # resamples of the initialisations for confidence intervals

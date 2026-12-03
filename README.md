@@ -56,9 +56,8 @@ uv run python scripts/evaluate.py --config configs/france.yaml --start 2025-10-0
   cells; finer data (PARDIG at 0.1°, MRMS at 0.01°, WeatherNext 3) is conservatively averaged onto them. Gauges are
   compared with the cell that contains them.
 - **Cases.** With `common_cases: true`, every forecast is scored on the initialisations they all have.
-- **Metrics** (`evaluation/metrics.py`): bias, MAE and RMSE of the ensemble mean; CRPS; CSI and frequency bias above
-  thresholds; Brier score and reliability of the probability of exceeding them; FSS against neighbourhood size and
-  the smallest useful scale; wet-hour fraction and high percentiles.
+- **Metrics** (`evaluation/metrics/`, one file each): every forecast is scored with all of them by default, or with
+  those listed in `metrics:`. See the table below.
 - **Caching.** Forecasts are cached per initialisation and references per day in `cache_dir`, so a rerun or another
   forecast reads them once.
 
@@ -73,6 +72,21 @@ are shared by all lead times, forecasts and references, so differences stay pair
 are correlated; `bootstrap_block` (in initialisations, 1 by default) resamples that many consecutive ones together,
 which widens the intervals to what the data support.
 
+## Metrics
+
+| Question | Metrics |
+|---|---|
+| How much rain? | `bias`, `mae`, `rmse` (of the ensemble mean), `crps` (whole ensemble) |
+| Will it rain? | `brier` (probability above each threshold), `roc_area`, `reliability` |
+| Where does it rain? | `csi`, `ets`, `sedi`, `detection`, `fss` (maps only) |
+| Heavy rain? | the same at high thresholds (`thresholds_mm`), `frequency_bias`, `intensity` (quantiles) |
+| Is the ensemble's spread right? | `spread_skill`, `rank_histogram` |
+
+`uv run python scripts/list_metrics.py` lists them with what each answers; the scores each one writes are in
+[`evaluation/metrics/__init__.py`](src/precipitation_benchmark/evaluation/metrics/__init__.py). To add a metric, see
+[`evaluation/metrics/README.md`](src/precipitation_benchmark/evaluation/metrics/README.md): one file with a small
+class, then one line in the registry.
+
 ## Adding a forecast
 
 Add an entry to `configs/sources.yaml` with its catalog identifier, precipitation variable, `kind` and member
@@ -81,7 +95,8 @@ dimension; a source on a finer regular grid needs `regrid: true`.
 ## Layout
 
 - `src/precipitation_benchmark/`: `data/` (forecasts, gridded references, gauges and EURADCLIM), `processing/`
-  (accumulation, regridding), `evaluation/` (metrics, benchmark), `visualization/` (figures).
-- `scripts/`: `evaluate.py`, `list_sources.py`.
+  (accumulation, regridding), `evaluation/` (`metrics/` one file per metric, `scoring.py` combining them,
+  `bootstrap.py` for intervals, `benchmark.py` running it all), `visualization/` (figures).
+- `scripts/`: `evaluate.py`, `list_sources.py`, `list_metrics.py`.
 - `configs/`: sources and evaluation settings. `tests/`: `uv run pytest`, on synthetic data.
 - `notes.md`: findings about the sources and decisions.

@@ -16,7 +16,8 @@ from precipitation_benchmark.config import optional_int
 from precipitation_benchmark.data import observations
 from precipitation_benchmark.data.forecasts import load_forecasts
 from precipitation_benchmark.data.references import load_reference
-from precipitation_benchmark.evaluation import components, metrics
+from precipitation_benchmark.evaluation import metrics, scoring
+from precipitation_benchmark.evaluation.bootstrap import add_sums, interval
 from precipitation_benchmark.processing.accumulation import window_sums
 from precipitation_benchmark.processing.regridding import target_grid
 
@@ -117,8 +118,9 @@ def run(settings, sources):
     hours = optional_int(settings.get("accumulation_hours"))
     members = optional_int(settings.get("members"))
     options = ScoringOptions(
-        thresholds=tuple(settings.get("thresholds_mm", metrics.THRESHOLDS)),
-        sizes=tuple(settings.get("fss_sizes_cells", metrics.FSS_SIZES)),
+        thresholds=tuple(settings.get("thresholds_mm", metrics.DEFAULT_THRESHOLDS)),
+        sizes=tuple(settings.get("fss_sizes_cells", metrics.DEFAULT_FSS_SIZES)),
+        metrics=settings.get("metrics"),
         samples=int(settings.get("bootstrap_samples", 500)),
         block=int(settings.get("bootstrap_block", 1)),
         confidence=float(settings.get("confidence", 0.9)),
@@ -203,7 +205,7 @@ def run(settings, sources):
 @dataclass
 class ScoringOptions:
     """Thresholds (mm), FSS window sizes (cells), bootstrap samples, block length (initialisations drawn together) and
-    confidence, and the forecast that differences are taken against."""
+    confidence, the forecast that differences are taken against, and the metrics scored (all when None)."""
 
     thresholds: tuple
     sizes: tuple
@@ -212,6 +214,7 @@ class ScoringOptions:
     baseline: str
     common_cases: bool = True
     block: int = 1
+    metrics: list | None = None
 
 
 def score_lead(slices, windows, valid, references, reference_name, options):
@@ -271,26 +274,10 @@ def evaluate(predicted, observed, gridded, lead_hours, options):
     differences between forecasts stay paired and the lead times of one day can be pooled (see `DailyScores`).
 
     Returns:
-        `dict`: `draws` (per score, the estimate followed by the bootstrap samples), `sums` (the components behind
-        them, summed over the resampled cases), `sizes`, `members`, `intensity`, `reliability`, and `rank_histogram`
-        for ensembles.
+        `dict`: from `scoring.score`: `draws`, `sums`, `context`, `metrics`, `details` and `summary`.
     """
-    sizes = options.sizes if gridded else ()
-    members = predicted.shape[1]
-    parts = components.case_components(predicted, observed, options.thresholds, sizes, gridded)
-    weights = components.resampling_weights(len(predicted), options.samples, seed=0, block=options.block)
-    sums = components.resampled_sums(parts, weights)
-    result = {
-        "draws": components.scores_from_resampled(sums, options.thresholds, sizes, members),
-        "sums": sums,
-        "sizes": sizes,
-        "members": members,
-        "intensity": metrics.intensity(predicted, observed),
-        "reliability": metrics.probability(predicted, observed, options.thresholds),
-    }
-    if "rank" in parts:
-        result["rank_histogram"] = parts["rank"].sum(0).tolist()
-    return result
+    context = metrics.Context(options.thresholds, options.sizes if gridded else (), gridded=gridded)
+    return scoring.score(metrics.select(options.metrics), predicted, observed, context, options.samples, options.block)
 
 
 def summarise(results, evaluated, reference_name, lead_hours, options):
@@ -317,14 +304,11 @@ def summarise(results, evaluated, reference_name, lead_hours, options):
         }
         details[f"{name}|{reference_name}|{lead_hours}"] = {
             "scores": {score: values[0] for score, values in draws.items()},
-            **{
-                part: evaluated[name][part]
-                for part in ("intensity", "reliability", "rank_histogram")
-                if part in evaluated[name]
-            },
+            "intensity": evaluated[name]["summary"],
+            **evaluated[name]["details"],
         }
         rows += score_rows(key, draws, evaluated.get(options.baseline, {}).get("draws", {}), options.confidence)
-        rows += [{**key, "score": score, "value": value} for score, value in evaluated[name]["intensity"].items()]
+        rows += [{**key, "score": score, "value": value} for score, value in evaluated[name]["summary"].items()]
     return rows, details
 
 
@@ -333,12 +317,12 @@ def score_rows(key, draws, baseline_draws, confidence):
     baseline when the baseline has the score (the difference is taken sample by sample, so it is paired)."""
     rows = []
     for score, values in draws.items():
-        low, high = components.interval(values[1:], confidence)
+        low, high = interval(values[1:], confidence)
         row = {**key, "score": score, "value": values[0], "low": low, "high": high}
         if score in baseline_draws:
             difference = values - baseline_draws[score]
             row["difference_to_baseline"] = difference[0]
-            row["difference_low"], row["difference_high"] = components.interval(difference[1:], confidence)
+            row["difference_low"], row["difference_high"] = interval(difference[1:], confidence)
         rows.append(row)
     return rows
 
@@ -354,23 +338,23 @@ class DailyScores:
 
     def __init__(self, options):
         self.options = options
-        self.pooled = {}  # (reference, day) -> forecast -> {"sums", "sizes", "members"}
+        self.pooled = {}  # (reference, day) -> forecast -> {"sums", "context", "metrics"}
 
     def add(self, reference_name, lead_hours, evaluated):
         """Adds one lead time of every forecast, from `evaluate`, to its day: 1 to 24 h is day 1, and so on."""
         day = -(-lead_hours // 24)
         pooled = self.pooled.setdefault((reference_name, day), {})
         for name, result in evaluated.items():
-            sums = components.add_sums(pooled.get(name, {}).get("sums"), result["sums"])
-            pooled[name] = {"sums": sums, "sizes": result["sizes"], "members": result["members"]}
+            sums = add_sums(pooled.get(name, {}).get("sums"), result["sums"])
+            pooled[name] = {"sums": sums, "context": result["context"], "metrics": result["metrics"]}
 
     def rows(self):
         """Rows like those of `scores.csv`, with a `lead_day` in place of the lead time and window."""
         rows = []
         for (reference_name, day), forecasts in sorted(self.pooled.items()):
             draws = {
-                name: components.scores_from_resampled(
-                    pooled["sums"], self.options.thresholds, pooled["sizes"], pooled["members"]
+                name: scoring.scores_from_resampled(
+                    metrics.select(pooled["metrics"]), pooled["sums"], pooled["context"]
                 )
                 for name, pooled in forecasts.items()
             }

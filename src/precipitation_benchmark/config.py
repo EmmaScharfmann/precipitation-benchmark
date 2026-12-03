@@ -71,6 +71,7 @@ def evaluation_parser(description):
     parser.add_argument("--accumulation_hours", help="window length in hours; 'native' keeps each model's steps")
     parser.add_argument("--forecasts", nargs="+", help="forecast names from the sources file")
     parser.add_argument("--references", nargs="+", help="reference names from the sources file")
+    parser.add_argument("--metrics", nargs="+", help="metrics to score (all by default; see scripts/list_metrics.py)")
     parser.add_argument("--members", help="first members kept per ensemble; 'all' keeps all")
     parser.add_argument("--output_dir", help="folder for scores and figures")
     parser.add_argument("--cache_dir", help="folder for downloaded forecasts and observations")
