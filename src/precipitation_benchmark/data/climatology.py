@@ -1,4 +1,4 @@
-"""Climatology forecasts: for each window, the same window in past years of a rain dataset.
+"""Climatology forecasts: for each window, the same window in past years of a rain dataset or of each rain gauge.
 
 A climatology is the forecast you make without any weather model: the rain of the same date and time of day in past
 years. Each past year, and each day around the date, gives one member, so it is an ensemble whose mean is the usual
@@ -6,6 +6,7 @@ rain and whose spread is its usual variability. It is scored like any forecast, 
 """
 
 import logging
+import threading
 import warnings
 from pathlib import Path
 
@@ -13,6 +14,8 @@ import numpy as np
 import pandas as pd
 import xarray as xr
 
+from precipitation_benchmark.data import observations
+from precipitation_benchmark.data.forecasts import parallel
 from precipitation_benchmark.data.references import load_reference
 from precipitation_benchmark.processing.accumulation import window_sums
 from precipitation_benchmark.processing.regridding import grid_name
@@ -61,6 +64,96 @@ def past_windows(name, reference, years, hours, box, target_lat, target_lon, cac
     return windows
 
 
+def hourly_ends(years):
+    """Ends of every hour from the first to the last of `years` (both included)."""
+    return pd.date_range(f"{years[0]}-01-01 01:00", f"{years[1] + 1}-01-01 00:00", freq="h")
+
+
+def station_windows(gauges, years, hours):
+    """Rain per station in every `hours`-hour window of `years`, from a long table of hourly gauge rain.
+
+    A window with a missing hour is missing.
+
+    Returns:
+        `xr.DataArray` of shape `(valid_time, station)` with `station_id`, `lat` and `lon` coordinates.
+    """
+    ends = hourly_ends(years)
+    table = gauges.pivot_table(index="time", columns="station_id", values="rain_mm", aggfunc="first").reindex(ends)
+    values = table.values.astype("float32")
+    sums = values.reshape(-1, hours, values.shape[1]).sum(1)  # NaN when any hour is missing
+    meta = gauges.drop_duplicates("station_id").set_index("station_id").loc[table.columns]
+    return xr.DataArray(
+        sums,
+        dims=("valid_time", "station"),
+        coords={
+            "valid_time": ends[hours - 1 :: hours],
+            "station_id": ("station", table.columns.astype(str).values),
+            "lat": ("station", meta.lat.values),
+            "lon": ("station", meta.lon.values),
+        },
+    )
+
+
+def past_gauge_windows(name, years, hours, box, cache, workers=4):
+    """Rain per Météo-France station in every `hours`-hour window of the past `years`, built once and cached.
+
+    Each department's files are downloaded, read for those years, summed into windows and cached on their own, so an
+    interrupted run resumes with the departments left; the large files are deleted once read.
+
+    Args:
+        name (`str`): reference name, for the cache.
+        years (`tuple(int, int)`): first and last year, both included.
+        hours (`int`): window length, a divisor of 24.
+        box (`dict`): region limits; stations outside are dropped.
+        cache (`str` or `Path`): cache folder.
+        workers (`int`, *optional*, defaults to 4): departments read at the same time.
+
+    Returns:
+        `xr.DataArray` of shape `(valid_time, station)`: rain in mm per window, NaN where missing.
+    """
+    if 24 % hours:
+        raise ValueError(f"{name}: a gauge climatology needs windows that divide a day, not {hours} hours")
+    first, last = years
+    folder = Path(cache) / "climatology" / "stations" / name / f"{hours}h_{first}-{last}"
+    catalogue = observations.gauge_catalogue(cache)
+    catalogue = catalogue[catalogue.department.map(observations.mainland)]
+    catalogue = catalogue[(catalogue["first"] <= last) & (catalogue["last"] >= first)]
+    ends = hourly_ends(years)
+
+    def read_department(item):
+        department, rows = item
+        path = folder / f"{department}.nc"
+        if path.exists():
+            return
+        parts = []
+        for url in rows.url:
+            raw = observations._download(url, Path(cache) / "gauges" / "raw" / f"climatology_{Path(url).name}")
+            parts.append(observations.read_gauge_file(raw, ends))
+            raw.unlink()
+        gauges = pd.concat(parts, ignore_index=True).drop_duplicates(["station_id", "time"])
+        windows = station_windows(gauges, years, hours) if len(gauges) else None
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with lock:  # the netCDF library is not thread-safe
+            if windows is None:
+                xr.DataArray(np.zeros((0, 0), "float32"), dims=("valid_time", "station")).to_netcdf(path)
+            else:
+                windows.to_netcdf(path)
+        logger.info("%s climatology: read department %s", name, department)
+
+    if catalogue.empty:
+        raise ValueError(f"{name}: no Météo-France hourly file covers {first}-{last}")
+    lock = threading.Lock()
+    parallel(read_department, list(catalogue.groupby("department")), workers)
+    parts = [xr.open_dataarray(path).load() for path in sorted(folder.glob("*.nc"))]
+    parts = [part for part in parts if part.sizes["station"]]
+    if not parts:
+        raise ValueError(f"{name}: no gauge has data in {first}-{last}")
+    windows = xr.concat(parts, dim="station")
+    inside = (windows.lat >= box["south"]) & (windows.lat <= box["north"])
+    inside &= (windows.lon >= box["west"]) & (windows.lon <= box["east"])
+    return windows.isel(station=np.flatnonzero(inside.values))
+
+
 def same_dates_in_past_years(valid_times, years, days_around):
     """Times of the same calendar date and hour in each past year, and `days_around` days on each side.
 
@@ -78,12 +171,14 @@ def same_dates_in_past_years(valid_times, years, days_around):
     return np.array(times, dtype="datetime64[ns]")
 
 
-def climatology_members(windows, valid_times, years, days_around):
-    """Climatology ensemble for each valid time: `(valid_time, member, latitude, longitude)`, in mm.
+def climatology_members(windows, valid_times, years, days_around, never_observed=0.0):
+    """Climatology ensemble for each valid time: `(valid_time, member, ...)`, in mm, with the trailing dimensions of
+    `windows` (latitude and longitude, or station).
 
     A member missing at a point (a date outside the past years, an unobserved point) takes the mean of the other
-    members there, so the forecast is complete wherever the reference was observed at least once; points never
-    observed are 0.
+    members there, so the forecast is complete wherever the reference was observed at least once. Points never
+    observed get `never_observed`: 0 on a grid, where they are not scored anyway, NaN at stations, which are then
+    left out of the climatology's scores.
     """
     times = same_dates_in_past_years(valid_times, years, days_around)
     index = pd.DatetimeIndex(windows.valid_time.values).get_indexer(times.ravel()).reshape(times.shape)
@@ -92,7 +187,8 @@ def climatology_members(windows, valid_times, years, days_around):
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", RuntimeWarning)  # points with no member at all
         mean = np.nanmean(values, axis=1, keepdims=True)
-    return np.nan_to_num(np.where(np.isfinite(values), values, mean)).astype("float32")
+    filled = np.where(np.isfinite(values), values, mean)
+    return np.where(np.isfinite(filled), filled, never_observed).astype("float32")
 
 
 def load_climatology(
@@ -118,7 +214,8 @@ def load_climatology(
 
     Returns:
         `xr.DataArray` of shape `(init_time, lead_time, member, latitude, longitude)` backed by dask, in mm per window,
-        with a `window_hours` coordinate.
+        with a `window_hours` coordinate. Built from rain gauges, it is `(init_time, lead_time, member, station)`, one
+        climatology per station, with `station_id`, `lat` and `lon` coordinates, and NaN at stations without history.
     """
     import dask
     import dask.array
@@ -128,13 +225,24 @@ def load_climatology(
     years, days_around = tuple(source["years"]), int(source.get("days_around", 3))
     if pd.Timestamp(years[1] + 1, 1, 1) > pd.DatetimeIndex(init_times).min():
         raise ValueError(f"{name}: its years ({years[0]}-{years[1]}) must end before the evaluated period")
-    windows = past_windows(source["reference"], reference, years, hours, box, target_lat, target_lon, cache, workers)
+    at_stations = reference["type"] == "meteo_france_gauges"
+    if at_stations:
+        windows = past_gauge_windows(source["reference"], years, hours, box, cache, min(workers, 4))
+        space = {"station": windows.station.values}
+        space_coords = {key: ("station", windows[key].values) for key in ("station_id", "lat", "lon")}
+    else:
+        windows = past_windows(
+            source["reference"], reference, years, hours, box, target_lat, target_lon, cache, workers
+        )
+        space = {"latitude": target_lat, "longitude": target_lon}
+        space_coords = {}
     members = (years[1] - years[0] + 1) * (2 * days_around + 1)
-    shape = (len(init_times), members, len(target_lat), len(target_lon))
+    shape = (len(init_times), members, *[len(values) for values in space.values()])
+    never_observed = np.nan if at_stations else 0.0
     blocks = [
         dask.array.from_delayed(
             dask.delayed(climatology_members)(
-                windows, pd.DatetimeIndex(init_times) + pd.Timedelta(lead), years, days_around
+                windows, pd.DatetimeIndex(init_times) + pd.Timedelta(lead), years, days_around, never_observed
             ),
             shape=shape,
             dtype="float32",
@@ -144,13 +252,13 @@ def load_climatology(
     lead_hours = np.asarray(lead_times) / np.timedelta64(1, "h")
     return xr.DataArray(
         dask.array.stack(blocks, axis=1),
-        dims=("init_time", "lead_time", "member", "latitude", "longitude"),
+        dims=("init_time", "lead_time", "member", *space),
         coords={
             "init_time": pd.DatetimeIndex(init_times),
             "lead_time": lead_times,
             "member": np.arange(members),
-            "latitude": target_lat,
-            "longitude": target_lon,
+            **space,
+            **space_coords,
             "window_hours": ("lead_time", np.where(lead_hours % hours == 0, float(hours), np.nan)),
         },
         name=name,

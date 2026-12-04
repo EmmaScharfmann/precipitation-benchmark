@@ -179,18 +179,21 @@ def run(settings, sources):
     workers = int(settings.get("workers", 8))
     # Fresh processes ("spawn"): forking a process that already runs download threads can deadlock.
     pool = ProcessPoolExecutor(workers, mp_context=multiprocessing.get_context("spawn")) if workers > 1 else None
+    # Forecasts given at rain gauges (a climatology per station), by station identifier.
+    station_ids = {name: field.station_id.values for name, field in forecasts.items() if "station" in field.dims}
     started = time.monotonic()
     for number, lead in enumerate(leads, 1):
         lead_hours = int(lead / np.timedelta64(1, "h"))
-        # One lead time of every forecast in memory: (init_time, member, latitude, longitude) each.
+        # One lead time of every forecast in memory: (init_time, member, latitude, longitude), or (init_time, member,
+        # station) for a forecast given at rain gauges.
         slices = {
-            name: field.sel(lead_time=lead).transpose("init_time", "member", "latitude", "longitude").values
+            name: field.sel(lead_time=lead).transpose("init_time", "member", ...).values
             for name, field in forecasts.items()
         }
         windows = {name: field.window_hours.sel(lead_time=lead).item() for name, field in forecasts.items()}
         valid = pd.DatetimeIndex(init_times) + pd.Timedelta(lead)
         for reference_name in settings["references"]:
-            results = score_lead(slices, windows, valid, references, reference_name, options)
+            results = score_lead(slices, windows, valid, references, reference_name, options, station_ids)
             evaluated = score_all(results, lead_hours, options, pool)
             new_rows, new_details = summarise(results, evaluated, reference_name, lead_hours, options)
             rows += new_rows
@@ -233,36 +236,53 @@ class ScoringOptions:
     metrics: list | None = None
 
 
-def score_lead(slices, windows, valid, references, reference_name, options):
+def score_lead(slices, windows, valid, references, reference_name, options, station_ids=None):
     """What every forecast is scored on at one lead time against one reference.
 
     Args:
-        slices (`dict(str, np.ndarray)`): each forecast at this lead time, `(init_time, member, latitude, longitude)`.
+        slices (`dict(str, np.ndarray)`): each forecast at this lead time, `(init_time, member, latitude, longitude)`,
+            or `(init_time, member, station)` for a forecast given at rain gauges.
         windows (`dict(str, float)`): each forecast's window length at this lead time, NaN if it has none.
         valid (`pd.DatetimeIndex`): valid times, one per initialisation.
         references (`References`): the loaded references.
         reference_name (`str`): the reference to score against.
         options (`ScoringOptions`): scoring settings.
+        station_ids (`dict(str, np.ndarray)`, *optional*): station identifiers of the forecasts given at gauges. They
+            are scored against gauges only, station by station; a station they have no value for is left out of
+            their scores, not of the other forecasts'.
 
     Returns:
         `dict`: per forecast, the forecast and observed arrays to score, the window length and whether it is gridded.
     """
+    station_ids = station_ids or {}
     gridded = references.gridded(reference_name)
-    available = {name: np.isfinite(values).all((1, 2, 3)) for name, values in slices.items()}
+    available = {
+        # A forecast at gauges may lack some stations: a case is missing only when it has no value at all.
+        name: np.isfinite(values).any(tuple(range(1, values.ndim)))
+        if name in station_ids
+        else np.isfinite(values).all(tuple(range(1, values.ndim)))
+        for name, values in slices.items()
+    }
     shared = np.logical_and.reduce(list(available.values()))
     results = {}
     for name, predicted in slices.items():
-        if np.isnan(windows[name]):
+        if np.isnan(windows[name]) or (name in station_ids and gridded):
             continue
         cases = shared if options.common_cases else available[name]
         observed = references.windows(reference_name, valid, int(windows[name])).values
         if not gridded:
             stations = references.stations[reference_name]
-            predicted = predicted[..., stations.row.values, stations.col.values]
+            if name in station_ids:
+                index = pd.Index(station_ids[name]).get_indexer(stations.station_id.astype(str))
+                predicted = predicted[..., np.clip(index, 0, None)]
+                known = (index >= 0) & np.isfinite(predicted).all(1)  # (case, station)
+                observed = np.where(known, observed, np.nan)
+            else:
+                predicted = predicted[..., stations.row.values, stations.col.values]
         observed = np.where(cases.reshape(-1, *[1] * (observed.ndim - 1)), observed, np.nan)
         if not np.isfinite(observed).any():
             continue
-        predicted = np.nan_to_num(predicted)  # only for cases already masked out of the reference
+        predicted = np.nan_to_num(predicted)  # only where the reference is already masked out
         results[name] = {
             "predicted": predicted,
             "observed": observed,

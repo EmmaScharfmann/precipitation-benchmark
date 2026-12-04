@@ -95,6 +95,10 @@ as a 63-member ensemble. Add them to `forecasts` to score them like any model, e
 figure. The past years are read once (an hour or so per dataset over France) and cached in
 `cache_dir/climatology/`.
 
+`climatology_gauges` does the same for each Météo-France station, from its own record, since a point rains
+differently from a 28 km cell. It is scored against the gauges only, station by station: a station without history,
+or with a gap at that date, is left out of the climatology's scores, not of the other forecasts'.
+
 ## Adding a forecast
 
 Add an entry to `configs/sources.yaml` with its catalog identifier, precipitation variable, `kind` and member

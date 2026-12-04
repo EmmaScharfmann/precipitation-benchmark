@@ -61,6 +61,11 @@ forecasts:
     reference: imerg
     years: [2016, 2024]
     days_around: 3
+  climatology_gauges:  # one climatology per Météo-France station, from its own record; scored against gauges only
+    type: climatology
+    reference: meteo_france_gauges
+    years: [2016, 2024]
+    days_around: 3
 
 references:
   pardig:
